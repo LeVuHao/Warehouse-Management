@@ -13,6 +13,7 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
   PieChart, Pie, Cell
 } from 'recharts';
+import DynamicForecastWidget from '@/components/dashboard/DynamicForecastWidget';
 
 const COLORS = ['#06b6d4', '#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#64748b'];
 
@@ -212,6 +213,9 @@ export default function DashboardClient() {
           Tổng số lượng thực tế: <strong className="text-slate-800 dark:text-slate-200">{overview.total_current_stock?.toLocaleString()}</strong> đơn vị sản phẩm.
         </p>
       </div>
+
+      {/* Widget Quản trị Ngoại cảnh & Biểu đồ dự báo chu kỳ cạn kho + Top 48h */}
+      {mounted && <DynamicForecastWidget />}
 
       {/* Charts Section */}
       {mounted && (

@@ -18,5 +18,7 @@ router.get('/returnable-products', inventoryController.getReturnableProducts);
 router.get('/bell-notifications', inventoryController.getBellNotifications);
 router.get('/replenishments/suggestions', inventoryController.getReplenishmentSuggestions);
 router.get('/replenishments/ai-suggest', requireAdmin, inventoryController.getAiReplenishmentSuggestions);
+router.get('/forecast/risk-48h', inventoryController.get48hRiskProducts);
+router.get('/forecast/runout', inventoryController.getRunoutForecast);
 
 module.exports = router;
