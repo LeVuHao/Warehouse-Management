@@ -55,7 +55,7 @@ async function sendLowStockAlert(products, toEmail) {
         <tbody>${rows}</tbody>
       </table>
       <p style="margin-top: 20px; color: #64748b; font-size: 12px; border-top: 1px dashed #e2e8f0; padding-top: 10px; text-align: center;">
-        Email gửi tự động từ hệ thống quản lý kho WMS (Đồ án Lập trình Web INT1334).
+        Email gửi tự động từ hệ thống quản lý kho thông minh WMS (Môn Phát triển các Hệ thống thông minh).
       </p>
     </div>
   `;

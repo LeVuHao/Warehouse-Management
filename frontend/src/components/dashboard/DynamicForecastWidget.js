@@ -1,69 +1,88 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import api from '@/lib/api';
+import { useScenarioStore, SCENARIO_CONFIGS } from '@/store/useScenarioStore';
 import {
   CloudRain, Sun, CloudLightning, Calendar, MapPin, AlertOctagon,
-  ArrowRight, ShieldAlert, Sparkles, RefreshCw, TrendingDown,
-  Activity, CheckCircle2, ChevronRight
+  Sparkles, RefreshCw, TrendingDown, Activity, CheckCircle2,
+  ChevronRight, Cpu, BarChart3, ChevronDown, ChevronUp, FilePlus
 } from 'lucide-react';
 import {
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid,
   Tooltip, Legend, ReferenceLine
 } from 'recharts';
 
+const SCENARIO_ICONS = {
+  NORMAL: Sun,
+  RAIN_FLOOD: CloudRain,
+  STORM_CENTRAL: CloudLightning,
+  WEEKEND_PEAK: Sparkles,
+};
+
 export default function DynamicForecastWidget() {
   const router = useRouter();
+  const { currentScenario, config, setScenario } = useScenarioStore();
 
-  const [weather, setWeather] = useState('NORMAL'); // 'NORMAL' | 'RAIN' | 'STORM'
-  const [weekendBoost, setWeekendBoost] = useState('1.35');
   const [loading, setLoading] = useState(true);
   const [riskData, setRiskData] = useState(null);
   const [runoutData, setRunoutData] = useState(null);
+  const [backtestData, setBacktestData] = useState(null);
   const [selectedProductId, setSelectedProductId] = useState(null);
+  const [showXaiPanel, setShowXaiPanel] = useState(true);
+  const [showBacktestPanel, setShowBacktestPanel] = useState(false);
 
-  const fetchRiskAndRunout = async (weatherMode, weekendFactor, targetProductId = null) => {
+  const loadForecastData = useCallback(async (scenarioKey, targetProductId = null) => {
     setLoading(true);
     try {
-      const [riskRes, runoutRes] = await Promise.all([
+      const [riskRes, runoutRes, backtestRes] = await Promise.all([
         api.get('/inventory/forecast/risk-48h', {
-          params: { weather: weatherMode, weekend_factor: weekendFactor }
+          params: { scenario: scenarioKey },
         }),
         api.get('/inventory/forecast/runout', {
           params: {
-            weather: weatherMode,
+            scenario: scenarioKey,
             days: 14,
-            productId: targetProductId || undefined
-          }
-        })
+            productId: targetProductId || undefined,
+          },
+        }),
+        api.get('/inventory/forecast/backtest').catch(() => ({ data: null })),
       ]);
 
       setRiskData(riskRes.data || null);
-      setRunoutData(runoutRes.data?.forecast || null);
-      if (!targetProductId && runoutRes.data?.forecast?.products?.length > 0) {
-        setSelectedProductId(runoutRes.data.forecast.products[0].product_id);
+      const forecast = runoutRes.data?.forecast || null;
+      setRunoutData(forecast);
+      if (backtestRes?.data?.evaluation) {
+        setBacktestData(backtestRes.data.evaluation);
+      }
+      if (!targetProductId && forecast?.products?.length > 0) {
+        setSelectedProductId(forecast.products[0].product_id);
       }
     } catch (err) {
       console.error('Lỗi khi tải dữ liệu dự báo động:', err);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchRiskAndRunout(weather, weekendBoost, selectedProductId);
-  }, [weather, weekendBoost]);
+    const timer = setTimeout(() => {
+      loadForecastData(currentScenario, selectedProductId);
+    }, 0);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentScenario, loadForecastData]);
 
   const handleProductSelect = async (pId) => {
     setSelectedProductId(pId);
     try {
       const runoutRes = await api.get('/inventory/forecast/runout', {
         params: {
-          weather,
+          scenario: currentScenario,
           days: 14,
-          productId: pId
-        }
+          productId: pId,
+        },
       });
       setRunoutData(runoutRes.data?.forecast || null);
     } catch (err) {
@@ -71,89 +90,104 @@ export default function DynamicForecastWidget() {
     }
   };
 
-  const activeProductTrajectory = runoutData?.products?.find(
-    (p) => p.product_id === selectedProductId
-  ) || runoutData?.products?.[0];
+  // 1-Click Action: Gom các mặt hàng nguy cơ 48h theo NCC chính đầu tiên để điền phiếu nhập khẩn cấp
+  const handleCreateEmergencyImport = () => {
+    const criticalList = (riskData?.top_48h_risk || []).filter((p) => p.supplier_id);
+    if (criticalList.length === 0) {
+      router.push('/dashboard/imports/new');
+      return;
+    }
+
+    const primarySupId = criticalList[0].supplier_id;
+    const sameSupItems = criticalList.filter((p) => p.supplier_id === primarySupId);
+
+    const draft = {
+      supplierId: String(primarySupId),
+      supplierName: criticalList[0].supplier_name,
+      note: `Nhập khẩn cấp nguy cơ đứt gãy 48h (${config.label}) - Đề xuất từ mô hình Dynamic ROP`,
+      items: sameSupItems.map((p) => ({
+        product_id: p.product_id,
+        product_name: p.product_name,
+        product_code: p.product_code,
+        unit: p.unit,
+        quantity: Math.max(10, p.suggested_qty || p.min_stock),
+        unit_price: p.contract_price,
+        category: p.category,
+      })),
+    };
+
+    localStorage.setItem('replenishmentDraft', JSON.stringify(draft));
+    router.push('/dashboard/imports/new?draft=replenishment');
+  };
+
+  const activeProductTrajectory =
+    runoutData?.products?.find((p) => p.product_id === selectedProductId) ||
+    runoutData?.products?.[0];
 
   const chartPoints = activeProductTrajectory?.trajectory || [];
+  const contextWeekend = riskData?.context?.weekend_multiplier || config.demandMultiplier;
 
   return (
     <div className="space-y-6">
-      {/* 1. THANH ĐIỀU HƯỚNG MÔ HÌNH HỆ SỐ NGOẠI CẢNH (Context Multipliers Bar) */}
-      <div className="rounded-2xl border border-indigo-200/60 dark:border-indigo-900/40 bg-gradient-to-r from-indigo-50/70 via-white to-sky-50/60 dark:from-slate-900/90 dark:via-slate-900 dark:to-slate-850 p-5 shadow-sm">
+      {/* 1. THANH ĐIỀU HƯỚNG MÔ HÌNH HỆ SỐ NGOẠI CẢNH (Hợp nhất với ContextSimulatorBar) */}
+      <div className="rounded-2xl border border-indigo-200/60 dark:border-indigo-900/40 bg-gradient-to-r from-indigo-50/70 via-white to-sky-50/60 dark:from-slate-900/90 dark:via-slate-900 dark:to-slate-900 p-5 shadow-sm">
         <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
               <span className="flex h-2.5 w-2.5 rounded-full bg-indigo-600 animate-ping" />
-              <h3 className="text-base font-bold text-slate-850 dark:text-white flex items-center gap-2">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Sparkles className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
-                Mô Hình Quản Trị Ngoại Cảnh & Điểm Đặt Hàng Lại Động (ROP Dynamic)
+                Mô Hình Ngoại Cảnh & Điểm Đặt Hàng Lại Động (WMA + Dynamic ROP)
               </h3>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Tự động hiệu chỉnh Lead Time theo thời tiết, nhu cầu theo chu kỳ cuối tuần và rủi ro khoảng cách địa lý (km).
+              Đồng bộ trực tiếp với thanh Giả lập Ngữ cảnh toàn hệ thống: hiệu chỉnh Lead Time, tốc độ bán WMA và rủi ro khoảng cách (km).
             </p>
           </div>
 
-          {/* Bộ điều khiển kịch bản thời tiết & cuối tuần */}
-          <div className="flex flex-wrap items-center gap-2.5 bg-white dark:bg-slate-800/80 p-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700 shadow-xs">
-            <span className="text-[11px] font-bold text-slate-500 uppercase px-2">Thời tiết:</span>
-            
-            <button
-              onClick={() => setWeather('NORMAL')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                weather === 'NORMAL'
-                  ? 'bg-emerald-500 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-              }`}
-            >
-              <Sun className="w-3.5 h-3.5" />
-              Bình thường (x1.0)
-            </button>
-
-            <button
-              onClick={() => setWeather('RAIN')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                weather === 'RAIN'
-                  ? 'bg-amber-500 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-              }`}
-            >
-              <CloudRain className="w-3.5 h-3.5" />
-              Mưa bão vừa (x1.25)
-            </button>
-
-            <button
-              onClick={() => setWeather('STORM')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                weather === 'STORM'
-                  ? 'bg-rose-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-              }`}
-            >
-              <CloudLightning className="w-3.5 h-3.5" />
-              Bão lũ ngập úng (x1.6)
-            </button>
+          {/* Bộ chuyển đổi ngữ cảnh đồng bộ Store */}
+          <div className="flex flex-wrap items-center gap-1.5 bg-white dark:bg-slate-800/80 p-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700 shadow-xs">
+            {Object.values(SCENARIO_CONFIGS).map((sc) => {
+              const Icon = SCENARIO_ICONS[sc.id] || Sun;
+              const isSelected = currentScenario === sc.id;
+              return (
+                <button
+                  key={sc.id}
+                  type="button"
+                  onClick={() => setScenario(sc.id)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                    isSelected
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{sc.shortLabel}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* Thông số hệ số hiện hành */}
+        {/* Thông số hệ số hiện hành (Text thuần sạch đẹp, không lỗi LaTeX) */}
         <div className="mt-4 pt-3 border-t border-slate-200/60 dark:border-slate-800/80 grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
           <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
             <CloudRain className="w-4 h-4 text-sky-500" />
-            <span>Hệ số thời tiết ($K_{'{'}weather{'}'}$):</span>
+            <span>Hệ số thời tiết (K_weather):</span>
             <span className="font-bold text-indigo-600 dark:text-indigo-400">
-              x{weather === 'NORMAL' ? '1.0' : weather === 'RAIN' ? '1.25' : '1.60'}
+              x{config.leadTimeMultiplier}
             </span>
           </div>
           <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
             <Calendar className="w-4 h-4 text-amber-500" />
-            <span>Tăng tốc cuối tuần ($K_{'{'}weekend{'}'}$):</span>
-            <span className="font-bold text-amber-600 dark:text-amber-400">+35%</span>
+            <span>Hệ số nhu cầu (K_demand):</span>
+            <span className="font-bold text-amber-600 dark:text-amber-400">
+              x{Number(Math.max(contextWeekend, config.demandMultiplier)).toFixed(2)}
+            </span>
           </div>
           <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
             <MapPin className="w-4 h-4 text-emerald-500" />
-            <span>Khoảng cách địa lý:</span>
+            <span>Hệ số địa lý:</span>
             <span className="font-bold text-emerald-600 dark:text-emerald-400">f(Distance km)</span>
           </div>
           <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
@@ -175,22 +209,25 @@ export default function DynamicForecastWidget() {
             </div>
             <div>
               <h3 className="text-base font-bold text-red-950 dark:text-red-200 flex items-center gap-2">
-                Top Mặt Hàng Nguy Cơ Đứt Gãy Nguồn Cung Trong 48h Tới (Days to Stockout ≤ 2)
+                Top Mặt Hàng Nguy Cơ Đứt Gãy Nguồn Cung Trong 48h Tới (DTS ≤ 2 ngày)
                 <span className="px-2 py-0.5 rounded-full text-xs bg-red-100 dark:bg-red-900/60 text-red-700 dark:text-red-300 font-extrabold">
                   {riskData?.top_48h_risk?.length || 0} sản phẩm
                 </span>
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Tồn kho không đủ đáp ứng tiêu thụ trước khi nhà cung cấp kịp giao hàng bù đắp (Current Stock ≤ ROP Dynamic).
+                Tồn kho không đủ đáp ứng tốc độ tiêu thụ WMA trước khi nhà cung cấp kịp giao hàng bù đắp (Tồn ≤ ROP Động).
               </p>
             </div>
           </div>
 
           <button
-            onClick={() => router.push('/dashboard/imports/new')}
+            type="button"
+            onClick={handleCreateEmergencyImport}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition shadow-sm cursor-pointer"
           >
-            Tạo đơn nhập hàng khẩn cấp <ChevronRight className="w-4 h-4" />
+            <FilePlus className="w-3.5 h-3.5" />
+            Tạo phiếu nhập khẩn cấp 1-Click
+            <ChevronRight className="w-4 h-4" />
           </button>
         </div>
 
@@ -208,13 +245,13 @@ export default function DynamicForecastWidget() {
           </div>
         ) : (
           <div className="overflow-x-auto rounded-xl border border-slate-200/70 dark:border-slate-800">
-            <table className="w-full text-left text-xs text-slate-600 dark:text-slate-350">
+            <table className="w-full text-left text-xs text-slate-600 dark:text-slate-300">
               <thead className="text-[11px] uppercase tracking-wider text-slate-500 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200/70 dark:border-slate-800">
                 <tr>
                   <th className="px-4 py-3">Mã SP</th>
                   <th className="px-4 py-3">Tên sản phẩm</th>
                   <th className="px-4 py-3 text-right">Tồn hiện tại</th>
-                  <th className="px-4 py-3 text-right">Tiêu thụ ($D_{'{'}adj{'}'}$/ngày)</th>
+                  <th className="px-4 py-3 text-right">Tiêu thụ (D_adj/ngày)</th>
                   <th className="px-4 py-3 text-center">Dự kiến cạn (DTS)</th>
                   <th className="px-4 py-3 text-right">ROP Động</th>
                   <th className="px-4 py-3">Nhà cung cấp & Lead time</th>
@@ -241,7 +278,7 @@ export default function DynamicForecastWidget() {
                       <td className="px-4 py-3 font-semibold text-slate-800 dark:text-slate-200">
                         {prod.product_name}
                         <span className="block text-[10px] text-slate-400 font-normal">
-                          {prod.category} • Đơn vị: {prod.unit}
+                          {prod.category} • {prod.unit}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right font-extrabold text-red-600 dark:text-red-400">
@@ -284,6 +321,7 @@ export default function DynamicForecastWidget() {
                       </td>
                       <td className="px-4 py-3 text-center">
                         <button
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             handleProductSelect(prod.product_id);
@@ -302,20 +340,19 @@ export default function DynamicForecastWidget() {
         )}
       </div>
 
-      {/* 3. BIỂU ĐỒ ĐƯỜNG DỰ BÁO CHU KỲ CẠN KHO (Runout Forecast Trajectory) */}
-      <div className="rounded-2xl border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm">
-        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 mb-6">
+      {/* 3. BIỂU ĐỒ ĐƯỜNG DỰ BÁO CHU KỲ CẠN KHO + XAI MINH BẠCH + BACKTEST ĐÁNH GIÁ */}
+      <div className="rounded-2xl border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-6">
+        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
           <div>
-            <h3 className="text-base font-bold text-slate-850 dark:text-white flex items-center gap-2">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <TrendingDown className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
-              Biểu Đồ Đường Dự Báo Chu Kỳ Cạn Kho (Runout Forecast - 14 Ngày Tới)
+              Biểu Đồ Dự Báo Chu Kỳ Cạn Kho (14 Ngày Tới)
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Đường dự phóng số lượng tồn kho theo chu kỳ tiêu thụ động, thời tiết và sức mua cuối tuần.
+              Đường dự phóng tồn kho theo tốc độ tiêu thụ có trọng số (WMA), hệ số thời tiết và sức mua cuối tuần.
             </p>
           </div>
 
-          {/* Chọn mặt hàng để vẽ biểu đồ */}
           {runoutData?.products && runoutData.products.length > 0 && (
             <div className="flex items-center gap-2">
               <span className="text-xs font-semibold text-slate-500">Mặt hàng trực quan:</span>
@@ -336,7 +373,7 @@ export default function DynamicForecastWidget() {
 
         {/* Thông số nhanh của mặt hàng đang chọn */}
         {activeProductTrajectory && (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6 p-4 rounded-xl bg-slate-50/70 dark:bg-slate-850/50 border border-slate-200/60 dark:border-slate-800 text-xs">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 p-4 rounded-xl bg-slate-50/70 dark:bg-slate-800/50 border border-slate-200/60 dark:border-slate-800 text-xs">
             <div>
               <span className="text-slate-400 block text-[11px]">Sản phẩm:</span>
               <span className="font-bold text-slate-800 dark:text-slate-200">
@@ -381,7 +418,6 @@ export default function DynamicForecastWidget() {
                 fontSize={11}
                 tickLine={false}
                 axisLine={false}
-                tickFormatter={(val) => `${val}`}
               />
               <Tooltip
                 contentStyle={{
@@ -390,7 +426,7 @@ export default function DynamicForecastWidget() {
                   border: 'none',
                   color: '#fff',
                   boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.3)',
-                  fontSize: '12px'
+                  fontSize: '12px',
                 }}
                 formatter={(value, name) => {
                   if (name === 'projected_stock') return [`${value} đơn vị`, 'Tồn kho dự phóng'];
@@ -406,7 +442,6 @@ export default function DynamicForecastWidget() {
                 iconType="circle"
               />
 
-              {/* Ngưỡng ROP Dynamic */}
               {activeProductTrajectory && (
                 <ReferenceLine
                   y={activeProductTrajectory.dynamic_rop}
@@ -416,12 +451,11 @@ export default function DynamicForecastWidget() {
                     value: `Ngưỡng ROP: ${activeProductTrajectory.dynamic_rop}`,
                     fill: '#f59e0b',
                     fontSize: 10,
-                    position: 'insideTopLeft'
+                    position: 'insideTopLeft',
                   }}
                 />
               )}
 
-              {/* Ngưỡng Safety Stock */}
               {activeProductTrajectory && (
                 <ReferenceLine
                   y={activeProductTrajectory.dynamic_safety_stock}
@@ -431,12 +465,11 @@ export default function DynamicForecastWidget() {
                     value: `Safety Stock: ${activeProductTrajectory.dynamic_safety_stock}`,
                     fill: '#10b981',
                     fontSize: 10,
-                    position: 'insideBottomLeft'
+                    position: 'insideBottomLeft',
                   }}
                 />
               )}
 
-              {/* Ngưỡng 0 (Cạn kho hoàn toàn) */}
               <ReferenceLine y={0} stroke="#ef4444" strokeWidth={1.5} />
 
               <Line
@@ -450,6 +483,120 @@ export default function DynamicForecastWidget() {
               />
             </LineChart>
           </ResponsiveContainer>
+        </div>
+
+        {/* 4. KHỐI EXPLAINABLE AI (XAI) & BACKTESTING ĐÁNH GIÁ MÔ HÌNH */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+          {/* XAI Pipeline Breakdown */}
+          {activeProductTrajectory?.xai_trace && (
+            <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-900/50 bg-indigo-50/40 dark:bg-indigo-950/20 p-4">
+              <button
+                type="button"
+                onClick={() => setShowXaiPanel((v) => !v)}
+                className="w-full flex items-center justify-between text-xs font-bold text-indigo-800 dark:text-indigo-300"
+              >
+                <span className="flex items-center gap-2">
+                  <Cpu className="w-4 h-4 text-indigo-600" />
+                  Minh Bạch Thuật Toán AI (Input ➔ WMA+Trend ➔ ROP Động)
+                </span>
+                {showXaiPanel ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+
+              {showXaiPanel && (
+                <div className="mt-3 space-y-2 text-[11px] text-slate-700 dark:text-slate-300">
+                  <div className="rounded-lg bg-white/80 dark:bg-slate-900/60 p-2.5 border border-indigo-100 dark:border-indigo-900/40">
+                    <span className="font-bold text-indigo-700 dark:text-indigo-400">1. Đầu vào (Input DB): </span>
+                    Tồn = <strong>{activeProductTrajectory.xai_trace.inputs.current_stock}</strong> |
+                    Min = <strong>{activeProductTrajectory.xai_trace.inputs.min_stock}</strong> |
+                    Xuất 30d = <strong>{activeProductTrajectory.xai_trace.inputs.export_30d_total}</strong> |
+                    Cự ly NCC = <strong>{activeProductTrajectory.xai_trace.inputs.distance_km}km</strong>
+                  </div>
+                  <div className="rounded-lg bg-white/80 dark:bg-slate-900/60 p-2.5 border border-indigo-100 dark:border-indigo-900/40 space-y-1">
+                    <span className="font-bold text-indigo-700 dark:text-indigo-400 block">2. Luồng tính toán từng bước:</span>
+                    {activeProductTrajectory.xai_trace.steps.map((st, idx) => (
+                      <div key={idx} className="font-mono text-[10.5px] leading-snug">
+                        • {st}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 p-2 border border-emerald-200 dark:border-emerald-900/40 font-semibold text-emerald-800 dark:text-emerald-300">
+                    3. Đầu ra (Output): {activeProductTrajectory.xai_trace.output_summary}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Backtesting Evaluation Metrics (Chapter 2 & 3) */}
+          <div className="rounded-xl border border-teal-200/70 dark:border-teal-900/50 bg-teal-50/40 dark:bg-teal-950/20 p-4">
+            <button
+              type="button"
+              onClick={() => setShowBacktestPanel((v) => !v)}
+              className="w-full flex items-center justify-between text-xs font-bold text-teal-800 dark:text-teal-300"
+            >
+              <span className="flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-teal-600" />
+                Đánh Giá Mô Hình Dự Báo (Backtesting: Train 23d ➔ Test 7d)
+              </span>
+              <span className="flex items-center gap-1.5">
+                {backtestData && (
+                  <span className="rounded-full bg-teal-100 dark:bg-teal-900/60 px-2 py-0.5 text-[10px] font-extrabold text-teal-700 dark:text-teal-200">
+                    Chính xác: {backtestData.accuracy_pct}%
+                  </span>
+                )}
+                {showBacktestPanel ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </span>
+            </button>
+
+            {backtestData ? (
+              <div className="mt-3 space-y-2.5 text-[11px]">
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="rounded-lg bg-white dark:bg-slate-900/60 p-2 text-center border border-teal-100 dark:border-teal-900/40">
+                    <span className="text-[10px] text-slate-400 block">Sai số TB (MAE)</span>
+                    <span className="font-extrabold text-sm text-slate-800 dark:text-white">{backtestData.mae}</span>
+                    <span className="text-[10px] text-slate-400 block">đv/ngày</span>
+                  </div>
+                  <div className="rounded-lg bg-white dark:bg-slate-900/60 p-2 text-center border border-teal-100 dark:border-teal-900/40">
+                    <span className="text-[10px] text-slate-400 block">MAPE (%)</span>
+                    <span className="font-extrabold text-sm text-amber-600 dark:text-amber-400">{backtestData.mape_pct}%</span>
+                    <span className="text-[10px] text-slate-400 block">RMSE: {backtestData.rmse}</span>
+                  </div>
+                  <div className="rounded-lg bg-white dark:bg-slate-900/60 p-2 text-center border border-teal-100 dark:border-teal-900/40">
+                    <span className="text-[10px] text-slate-400 block">Độ chính xác</span>
+                    <span className="font-extrabold text-sm text-emerald-600 dark:text-emerald-400">{backtestData.accuracy_pct}%</span>
+                    <span className="text-[10px] text-slate-400 block">n = {backtestData.sample_count} SP</span>
+                  </div>
+                </div>
+
+                {showBacktestPanel && backtestData.samples?.length > 0 && (
+                  <div className="overflow-x-auto rounded-lg border border-teal-100 dark:border-teal-900/40 bg-white dark:bg-slate-900/60">
+                    <table className="w-full text-left text-[10.5px]">
+                      <thead className="bg-teal-50 dark:bg-slate-800 text-slate-500">
+                        <tr>
+                          <th className="px-2.5 py-1.5">Sản phẩm</th>
+                          <th className="px-2.5 py-1.5 text-right">Dự báo (Train)</th>
+                          <th className="px-2.5 py-1.5 text-right">Thực tế (Test 7d)</th>
+                          <th className="px-2.5 py-1.5 text-right">Sai số |e|</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {backtestData.samples.slice(0, 5).map((s) => (
+                          <tr key={s.product_id}>
+                            <td className="px-2.5 py-1.5 font-medium truncate max-w-[140px]">{s.product_code} - {s.product_name}</td>
+                            <td className="px-2.5 py-1.5 text-right">{s.predicted_daily}/d</td>
+                            <td className="px-2.5 py-1.5 text-right font-semibold">{s.actual_daily}/d</td>
+                            <td className="px-2.5 py-1.5 text-right text-amber-600">{s.abs_error}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="mt-2 text-[11px] text-slate-500">Chưa có đủ dữ liệu xuất kho 30 ngày để chạy kiểm thử Backtest.</p>
+            )}
+          </div>
         </div>
       </div>
     </div>

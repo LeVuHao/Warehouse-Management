@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Cpu,
   FilePlus,
   Lightbulb,
   Loader2,
@@ -216,9 +217,15 @@ export default function ReplenishmentPage() {
       {/* ── Gemini AI Panel ─────────────────────────────────── */}
       {showAiPanel && (
         <div className="rounded-2xl border border-purple-200 bg-purple-50 p-6 shadow-sm dark:border-purple-900 dark:bg-purple-950/30">
-          <div className="mb-4 flex items-center gap-2">
+          <div className="mb-4 flex flex-wrap items-center gap-2">
             <Sparkles className="h-5 w-5 text-purple-600" />
-            <h2 className="text-lg font-bold text-purple-800 dark:text-purple-300">Gợi ý thông minh từ Gemini AI</h2>
+            <h2 className="text-lg font-bold text-purple-800 dark:text-purple-300">Gợi ý thông minh từ AI Chuỗi cung ứng</h2>
+            {aiSuggestions?.ai_engine && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-white dark:bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-700">
+                <Cpu className="h-3 w-3" />
+                {aiSuggestions.ai_engine === 'gemini-2.0-flash' ? 'Engine: Gemini 2.0 Flash' : 'Engine: Rule-based Fallback'}
+              </span>
+            )}
             <button onClick={() => setShowAiPanel(false)} className="ml-auto text-xs text-purple-500 hover:underline">Ẩn</button>
           </div>
 
@@ -275,6 +282,22 @@ export default function ReplenishmentPage() {
                     <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
                       💡 <span className="font-medium text-slate-800 dark:text-slate-200">Phân tích AI:</span> {s.reason}
                     </p>
+
+                    {s.xai_trace && (
+                      <details className="rounded-lg border border-purple-100 dark:border-purple-900/50 bg-purple-50/50 dark:bg-purple-950/20 px-3 py-2 text-[11px] text-slate-700 dark:text-slate-300">
+                        <summary className="cursor-pointer font-semibold text-purple-700 dark:text-purple-300">
+                          📐 Xem luồng tính toán AI (Input ➔ WMA ➔ ROP Động ➔ Output)
+                        </summary>
+                        <div className="mt-2 space-y-1 font-mono text-[10.5px]">
+                          <div>
+                            • <strong>Input DB:</strong> Tồn={s.xai_trace.inputs.current_stock}, Min={s.xai_trace.inputs.min_stock}, Xuất 30d={s.xai_trace.inputs.export_30d_total}, Cự ly NCC={s.xai_trace.inputs.distance_km}km ({s.xai_trace.inputs.scenario})
+                          </div>
+                          {s.xai_trace.steps.map((st, stIdx) => (
+                            <div key={stIdx}>• {st}</div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
 
                     <p className="text-xs text-slate-400">
                       NCC chỉ định: <span className="font-semibold text-purple-700 dark:text-purple-300">{s.supplier_name}</span>

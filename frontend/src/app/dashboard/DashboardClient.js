@@ -96,8 +96,11 @@ export default function DashboardClient() {
   };
 
   useEffect(() => {
-    setMounted(true);
-    loadDashboardData();
+    const timer = setTimeout(() => {
+      setMounted(true);
+      loadDashboardData();
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   const formatCurrency = (val) =>

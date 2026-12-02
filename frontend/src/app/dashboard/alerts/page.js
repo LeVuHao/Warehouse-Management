@@ -1,9 +1,10 @@
 'use client';
 
 import { useEffect, useMemo, useState, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   AlertTriangle, CalendarClock, Clock, Loader2, ShieldAlert,
-  TrendingDown, Trash2, Sparkles, TrendingUp, Tag, ArrowLeftRight, XCircle, RefreshCw,
+  TrendingDown, Trash2, Sparkles, TrendingUp, Tag, ArrowLeftRight, XCircle, FilePlus, Cpu,
 } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuthStore } from '@/store/useAuthStore';
@@ -81,6 +82,7 @@ function ActionBadge({ type }) {
 
 // ── Main page ────────────────────────────────────────────────────────────────
 export default function AlertsPage() {
+  const router = useRouter();
   const { user } = useAuthStore();
   const [activeTab, setActiveTab] = useState('low_stock');
   const [alerts, setAlerts] = useState({});
@@ -90,6 +92,7 @@ export default function AlertsPage() {
 
   // AI Liquidation state
   const [aiAdvice, setAiAdvice] = useState([]);
+  const [aiEngine, setAiEngine] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiLoaded, setAiLoaded] = useState(false);
   const [showAiPanel, setShowAiPanel] = useState(false);
@@ -107,7 +110,51 @@ export default function AlertsPage() {
     }
   }, []);
 
-  useEffect(() => { loadAlerts(); }, [loadAlerts]);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadAlerts();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadAlerts]);
+
+  const handleCreateLiquidationDraft = (item, mode = 'SELL') => {
+    if (mode === 'DISPOSE') {
+      handleDisposeClick({
+        lot_id: item.lot_id,
+        product_id: item.product_id,
+        available_lot_stock: item.available_qty,
+        unit: item.unit,
+      });
+      return;
+    }
+
+    const isReturn = mode === 'RETURN' && item.supplier_id;
+    const discountedPrice = Math.max(
+      0,
+      Math.round(Number(item.unit_price || 0) * (1 - (Number(item.discount_pct) || 0) / 100))
+    );
+
+    const draft = {
+      reason: isReturn ? 'RETURN' : 'SELL',
+      supplierId: isReturn ? String(item.supplier_id) : '',
+      customerName: isReturn ? '' : 'Đại lý phân phối xả hàng nhanh / Bách Hóa Xanh Outlet',
+      note: isReturn
+        ? `Trả NCC lô cận date ${item.batch_code} (còn ${item.days_until_expiry} ngày) - Đề xuất AI`
+        : `Xuất xả hàng giảm ${item.discount_pct || 30}% lô ${item.batch_code} (còn ${item.days_until_expiry} ngày) - Đề xuất AI`,
+      items: [
+        {
+          productId: item.product_id,
+          productName: item.product_name,
+          importDetailId: item.lot_id,
+          quantity: String(item.available_qty || 1),
+          sellingPrice: String(isReturn ? Number(item.unit_price || 0) : discountedPrice),
+        },
+      ],
+    };
+
+    localStorage.setItem('liquidationDraft', JSON.stringify(draft));
+    router.push('/dashboard/exports/new?draft=liquidation');
+  };
 
   const handleDisposeClick = (item) => {
     if (user?.role !== 'admin') {
@@ -141,6 +188,7 @@ export default function AlertsPage() {
     try {
       const res = await api.get('/inventory/alerts/ai-liquidation');
       setAiAdvice(res.data?.advice || []);
+      setAiEngine(res.data?.ai_engine || 'rule-based-fallback');
       setAiLoaded(true);
     } catch (err) {
       console.error('AI liquidation error:', err);
@@ -415,11 +463,17 @@ export default function AlertsPage() {
 
       {/* AI Liquidation Panel */}
       {showAiPanel && activeTab === 'expiring_soon' && (
-        <div className="rounded-2xl border border-violet-200 bg-gradient-to-br from-violet-50 to-white shadow-sm overflow-hidden">
-          <div className="flex items-center gap-3 border-b border-violet-100 bg-violet-50 px-5 py-3">
-            <Sparkles className="h-5 w-5 text-violet-600" />
-            <h2 className="font-bold text-violet-800">Kịch bản Xả hàng Thông minh — Gemini AI</h2>
-            <span className="ml-auto text-xs text-violet-500">{aiAdvice.length} lô được phân tích</span>
+        <div className="rounded-2xl border border-violet-200 dark:border-violet-800 bg-gradient-to-br from-violet-50 to-white dark:from-slate-900 dark:to-slate-950 shadow-sm overflow-hidden">
+          <div className="flex flex-wrap items-center gap-3 border-b border-violet-100 dark:border-violet-900 bg-violet-50 dark:bg-violet-950/40 px-5 py-3">
+            <Sparkles className="h-5 w-5 text-violet-600 dark:text-violet-400" />
+            <h2 className="font-bold text-violet-800 dark:text-violet-200">Kịch bản Xả hàng Thông minh</h2>
+            {aiEngine && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-white dark:bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-700">
+                <Cpu className="h-3 w-3" />
+                {aiEngine === 'gemini-2.0-flash' ? 'Engine: Gemini 2.0 Flash' : 'Engine: Rule-based Fallback'}
+              </span>
+            )}
+            <span className="ml-auto text-xs text-violet-500 dark:text-violet-300">{aiAdvice.length} lô được phân tích</span>
           </div>
 
           {aiLoading ? (
@@ -432,29 +486,34 @@ export default function AlertsPage() {
               Không có lô hàng nào cần tư vấn xả hàng khẩn cấp.
             </div>
           ) : (
-            <div className="divide-y divide-violet-100">
+            <div className="divide-y divide-violet-100 dark:divide-slate-800">
               {aiAdvice.map((item, idx) => (
-                <div key={`ai-${item.lot_id}-${idx}`} className="flex gap-4 p-5 hover:bg-violet-50/50 transition">
+                <div key={`ai-${item.lot_id}-${idx}`} className="flex flex-col lg:flex-row gap-4 p-5 hover:bg-violet-50/50 dark:hover:bg-slate-800/40 transition">
                   {/* Risk gauge */}
-                  <div className="flex flex-col items-center gap-1 flex-shrink-0">
+                  <div className="flex lg:flex-col items-center gap-2 lg:gap-1 flex-shrink-0">
                     <RiskBadge level={item.risk_level} />
-                    <span className="text-xs text-slate-500 mt-1">{item.days_until_expiry}ngày còn lại</span>
+                    <span className="text-xs text-slate-500 dark:text-slate-400 mt-1">{item.days_until_expiry} ngày còn lại</span>
                   </div>
                   {/* Content */}
                   <div className="flex-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2 mb-1">
-                      <span className="font-bold text-slate-800">{item.product_name}</span>
+                      <span className="font-bold text-slate-800 dark:text-slate-100">{item.product_name}</span>
                       <span className="font-mono text-xs text-slate-400">{item.batch_code}</span>
                       <ActionBadge type={item.action_type} />
                       {item.discount_pct > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-bold text-green-700 border border-green-200">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-green-100 dark:bg-green-950/60 px-2.5 py-0.5 text-xs font-bold text-green-700 dark:text-green-300 border border-green-200 dark:border-green-800">
                           <TrendingUp className="h-3 w-3" /> Chiết khấu {item.discount_pct}%
                         </span>
                       )}
                     </div>
-                    <p className="text-sm text-slate-600 leading-relaxed">{item.reason}</p>
+                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{item.reason}</p>
+                    {item.xai_formula && (
+                      <p className="mt-1.5 rounded-lg bg-slate-100/80 dark:bg-slate-800/80 px-2.5 py-1 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                        📐 {item.xai_formula}
+                      </p>
+                    )}
                     {item.estimated_recovery > 0 && (
-                      <p className="mt-1 text-xs text-green-700 font-semibold">
+                      <p className="mt-1.5 text-xs text-green-700 dark:text-green-400 font-semibold">
                         💰 Thu hồi ước tính: {item.estimated_recovery.toLocaleString('vi-VN')} đ
                         {item.potential_loss > 0 && (
                           <span className="ml-2 text-red-500 font-normal">
@@ -464,10 +523,42 @@ export default function AlertsPage() {
                       </p>
                     )}
                   </div>
-                  {/* Qty */}
-                  <div className="text-right flex-shrink-0">
-                    <span className="text-lg font-bold text-slate-700">{item.available_qty}</span>
-                    <span className="text-xs text-slate-400 block">{item.unit}</span>
+                  {/* Qty & 1-Click Actions */}
+                  <div className="flex lg:flex-col items-center lg:items-end justify-between gap-2 flex-shrink-0">
+                    <div className="lg:text-right">
+                      <span className="text-lg font-bold text-slate-700 dark:text-slate-200">{item.available_qty}</span>
+                      <span className="text-xs text-slate-400 ml-1 lg:ml-0 lg:block">{item.unit}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {item.action_type === 'DISPOSE' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleCreateLiquidationDraft(item, 'DISPOSE')}
+                          className="inline-flex items-center gap-1 rounded-xl bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 transition"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" /> Tiêu hủy ngay
+                        </button>
+                      ) : (
+                        <>
+                          {item.supplier_id && item.action_type === 'RETURN_OR_DISCOUNT' && (
+                            <button
+                              type="button"
+                              onClick={() => handleCreateLiquidationDraft(item, 'RETURN')}
+                              className="inline-flex items-center gap-1 rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 transition"
+                            >
+                              <ArrowLeftRight className="h-3.5 w-3.5" /> Trả NCC (1-Click)
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleCreateLiquidationDraft(item, 'SELL')}
+                            className="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-700 transition shadow-sm"
+                          >
+                            <FilePlus className="h-3.5 w-3.5" /> Xả giảm {item.discount_pct}% (1-Click)
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}
@@ -488,23 +579,23 @@ export default function AlertsPage() {
       {/* Dispose Modal */}
       {disposeConfirmItem && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl flex flex-col">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col">
             <div className="p-6">
-              <div className="flex items-center gap-3 text-red-600 mb-4">
+              <div className="flex items-center gap-3 text-red-600 dark:text-red-400 mb-4">
                 <AlertTriangle className="h-6 w-6" />
                 <h3 className="text-lg font-bold">Xác nhận tiêu hủy</h3>
               </div>
-              <p className="text-sm text-slate-600">
+              <p className="text-sm text-slate-600 dark:text-slate-300">
                 Lô hàng này đã hết hạn. Bạn có chắc chắn muốn lập phiếu xuất tiêu hủy toàn bộ số tồn còn lại (
                 <strong>{disposeConfirmItem.available_lot_stock || disposeConfirmItem.current_lot_stock} {disposeConfirmItem.unit}</strong>) không?
               </p>
               <p className="text-xs text-red-500 mt-2">Hành động này không thể hoàn tác.</p>
             </div>
-            <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex justify-end gap-3 rounded-b-2xl">
+            <div className="px-6 py-4 bg-slate-50 dark:bg-slate-950/60 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-3 rounded-b-2xl">
               <button
                 onClick={() => setDisposeConfirmItem(null)}
                 disabled={isDisposing}
-                className="px-4 py-2 text-sm font-semibold text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors"
+                className="px-4 py-2 text-sm font-semibold text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
               >
                 Hủy bỏ
               </button>

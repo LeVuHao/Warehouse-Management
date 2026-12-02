@@ -111,6 +111,7 @@ export default function AICopilotWidget() {
           id: `bot-${prev.length + 1}`,
           sender: 'bot',
           text: res.data?.reply || 'Tôi đã tiếp nhận thông tin.',
+          engine_used: res.data?.engine_used || null,
           time: 'Vừa xong',
           suggestions: res.data?.suggestions || [],
           actions: res.data?.actions || [],
@@ -330,9 +331,16 @@ export default function AICopilotWidget() {
                   }`}
                 >
                   {m.sender === 'bot' && (
-                    <div className="mb-1.5 flex items-center gap-1.5 font-bold text-purple-600 dark:text-purple-400">
-                      <Bot className="h-3.5 w-3.5" />
-                      <span>Thủ kho AI</span>
+                    <div className="mb-1.5 flex items-center justify-between gap-2 font-bold text-purple-600 dark:text-purple-400">
+                      <span className="flex items-center gap-1.5">
+                        <Bot className="h-3.5 w-3.5" />
+                        <span>Thủ kho AI</span>
+                      </span>
+                      {m.engine_used && (
+                        <span className="rounded bg-purple-100 dark:bg-purple-950/60 px-1.5 py-0.5 text-[9px] font-semibold text-purple-700 dark:text-purple-300">
+                          {m.engine_used === 'gemini-2.0-flash' ? 'Gemini 2.0' : 'Rule Fallback'}
+                        </span>
+                      )}
                     </div>
                   )}
 

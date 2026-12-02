@@ -2,9 +2,14 @@ const { PrismaClient } = require('@prisma/client');
 const { sendLowStockAlert } = require('../services/email.service');
 const { getReplenishmentSuggestions, getExpiryLiquidationAdvice } = require('../services/gemini.service');
 const {
+  SCENARIO_FACTORS,
   WEATHER_FACTORS,
+  resolveScenarioConfig,
+  getProductWeightedVelocityMap,
+  computeExpiryRiskIndex,
   calculateDynamicInventoryRisk,
   generateRunoutForecast,
+  evaluateForecastModel,
 } = require('../services/inventoryForecastService');
 
 const prisma = new PrismaClient();
@@ -225,48 +230,6 @@ exports.getDashboard = async (req, res) => {
   }
 };
 
-// ── Helper: tính ExpiryRiskIndex cho một lô hàng ──────────────────────────────
-// Công thức: days_needed_to_sell = available_stock / daily_velocity
-// Nếu days_needed_to_sell > days_until_expiry => có nguy cơ hủy hàng
-// risk_score: 0.0 (an toàn) → 1.0 (chắc chắn hủy)
-function computeExpiryRiskIndex(lot, dailyVelocity) {
-  const daysLeft = Number(lot.days_until_expiry) || 0;
-  const qty = Number(lot.available_lot_stock) || 0;
-  const D = dailyVelocity > 0 ? dailyVelocity : 0.1; // tránh chia 0
-  const daysNeeded = qty / D;
-
-  // risk_score càng cao = càng nguy hiểm
-  // Nếu daysNeeded <= daysLeft => an toàn => score thấp
-  // Nếu daysNeeded >> daysLeft => score tiệm cận 1
-  const ratio = daysLeft > 0 ? daysNeeded / daysLeft : 10;
-  const rawScore = Math.min(1, Math.max(0, (ratio - 0.5) / 2.5));
-
-  let risk_level, risk_color;
-  if (rawScore >= 0.8) {
-    risk_level = 'CRITICAL';  // Đỏ — chắc chắn không bán kịp
-    risk_color = 'red';
-  } else if (rawScore >= 0.5) {
-    risk_level = 'HIGH';      // Cam — khả năng cao không kịp
-    risk_color = 'orange';
-  } else if (rawScore >= 0.2) {
-    risk_level = 'MEDIUM';    // Vàng — cần theo dõi
-    risk_color = 'yellow';
-  } else {
-    risk_level = 'LOW';       // Xanh — an toàn
-    risk_color = 'green';
-  }
-
-  return {
-    daily_velocity: parseFloat(D.toFixed(2)),
-    days_needed_to_sell: parseFloat(daysNeeded.toFixed(1)),
-    days_until_expiry: daysLeft,
-    expiry_risk_score: parseFloat(rawScore.toFixed(3)),
-    risk_level,
-    risk_color,
-    will_expire_before_sold: daysNeeded > daysLeft,
-  };
-}
-
 // GET /api/inventory/alerts
 exports.getAlerts = async (req, res) => {
   try {
@@ -284,11 +247,13 @@ exports.getAlerts = async (req, res) => {
              COALESCE(vls.batch_code, 'LOT-' || regexp_replace(vls.receipt_code, '^PN', '') || '-' || vls.lot_id::text) AS batch_code,
              vls.expiry_date, vls.current_lot_stock::int,
              vls.available_lot_stock::int, vls.unit, vls.supplier_id::int,
+             s.name AS supplier_name,
              vls.unit_price::float,
              (vls.expiry_date - CURRENT_DATE)::int AS days_until_expiry,
              p.min_days_to_sell::int, p.expiry_warning_days::int
       FROM v_lot_stock vls
       JOIN products p ON p.id = vls.product_id
+      LEFT JOIN suppliers s ON s.id = vls.supplier_id
       WHERE vls.expiry_date IS NOT NULL
         AND (vls.expiry_date - CURRENT_DATE) <= p.expiry_warning_days
         AND vls.expiry_date >= CURRENT_DATE
@@ -296,36 +261,15 @@ exports.getAlerts = async (req, res) => {
       ORDER BY vls.expiry_date ASC
     `;
 
-    // Lấy tốc độ bán 30 ngày cho các sản phẩm trong danh sách sắp hết hạn
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+    // Lấy tốc độ bán WMA + Trend 30 ngày cho toàn bộ sản phẩm
+    const velocityMap = await getProductWeightedVelocityMap(prisma);
 
-    const productIdsExpiring = [...new Set(expiringSoonRaw.map(r => Number(r.product_id)))];
-    const velocityMap = new Map();
-
-    if (productIdsExpiring.length > 0) {
-      const exportStats = await prisma.exportDetail.groupBy({
-        by: ['product_id'],
-        where: {
-          product_id: { in: productIdsExpiring },
-          export_receipt: {
-            status: 'COMPLETED',
-            reason: 'SELL',
-            export_date: { gte: thirtyDaysAgo },
-          },
-        },
-        _sum: { quantity: true },
-      });
-      for (const stat of exportStats) {
-        velocityMap.set(stat.product_id, Number(stat._sum.quantity || 0) / 30);
-      }
-    }
-
-    // Tính ExpiryRiskIndex cho từng lô
+    // Tính ExpiryRiskIndex cho từng lô (sửa lỗi: không có lịch sử bán => D = 0.1/ngày => CRITICAL)
     const expiringSoon = expiringSoonRaw.map(lot => {
       const pId = Number(lot.product_id);
-      const rawVelocity = velocityMap.get(pId) || Math.max(1, Number(lot.available_lot_stock) / Math.max(1, Number(lot.days_until_expiry) + 1));
-      const riskData = computeExpiryRiskIndex(lot, rawVelocity);
+      const velStats = velocityMap.get(pId);
+      const hasSalesHistory = Boolean(velStats && velStats.wmaVelocity > 0);
+      const riskData = computeExpiryRiskIndex(lot, velStats?.wmaVelocity || 0, hasSalesHistory);
       return {
         ...Object.fromEntries(Object.entries(lot).map(([k, v]) => {
           if (v instanceof Date) return [k, v.toISOString().split('T')[0]];
@@ -424,11 +368,13 @@ exports.getAiLiquidationAdvice = async (req, res) => {
       SELECT vls.lot_id::int, vls.product_id::int, vls.product_code, vls.product_name,
              COALESCE(vls.batch_code, 'LOT-' || regexp_replace(vls.receipt_code, '^PN', '') || '-' || vls.lot_id::text) AS batch_code,
              vls.expiry_date, vls.available_lot_stock::int, vls.unit,
+             vls.supplier_id::int, s.name AS supplier_name,
              vls.unit_price::float,
              (vls.expiry_date - CURRENT_DATE)::int AS days_until_expiry,
              p.min_days_to_sell::int, p.expiry_warning_days::int
       FROM v_lot_stock vls
       JOIN products p ON p.id = vls.product_id
+      LEFT JOIN suppliers s ON s.id = vls.supplier_id
       WHERE vls.expiry_date IS NOT NULL
         AND (vls.expiry_date - CURRENT_DATE) <= p.expiry_warning_days
         AND vls.expiry_date >= CURRENT_DATE
@@ -438,36 +384,27 @@ exports.getAiLiquidationAdvice = async (req, res) => {
     `;
 
     if (!expiringSoonRaw.length) {
-      return res.json({ advice: [], message: 'Không có lô hàng nào cần tư vấn xả hàng.' });
+      return res.json({ advice: [], ai_engine: 'rule-based-fallback', message: 'Không có lô hàng nào cần tư vấn xả hàng.' });
     }
 
-    // Tính velocity và risk cho từng lô
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-    const productIds = [...new Set(expiringSoonRaw.map(r => Number(r.product_id)))];
-
-    const exportStats = await prisma.exportDetail.groupBy({
-      by: ['product_id'],
-      where: {
-        product_id: { in: productIds },
-        export_receipt: { status: 'COMPLETED', reason: 'SELL', export_date: { gte: thirtyDaysAgo } },
-      },
-      _sum: { quantity: true },
-    });
-    const velMap = new Map(exportStats.map(e => [e.product_id, Number(e._sum.quantity || 0) / 30]));
+    const velMap = await getProductWeightedVelocityMap(prisma);
 
     const enrichedLots = expiringSoonRaw.map(lot => {
       const pId = Number(lot.product_id);
       const qty = Number(lot.available_lot_stock);
       const daysLeft = Number(lot.days_until_expiry);
-      const D = velMap.get(pId) || Math.max(0.5, qty / Math.max(1, daysLeft + 1));
-      const riskData = computeExpiryRiskIndex(lot, D);
+      const velStats = velMap.get(pId);
+      const hasSalesHistory = Boolean(velStats && velStats.wmaVelocity > 0);
+      const riskData = computeExpiryRiskIndex(lot, velStats?.wmaVelocity || 0, hasSalesHistory);
       const potential_loss = qty * Number(lot.unit_price || 0);
       return {
         lot_id: Number(lot.lot_id),
+        product_id: pId,
         product_code: lot.product_code,
         product_name: lot.product_name,
         batch_code: lot.batch_code,
+        supplier_id: lot.supplier_id ? Number(lot.supplier_id) : null,
+        supplier_name: lot.supplier_name || 'Nhà cung cấp',
         unit: lot.unit,
         days_until_expiry: daysLeft,
         available_qty: qty,
@@ -477,15 +414,21 @@ exports.getAiLiquidationAdvice = async (req, res) => {
         days_needed_to_sell: riskData.days_needed_to_sell,
         risk_level: riskData.risk_level,
         expiry_risk_score: riskData.expiry_risk_score,
+        xai_formula: riskData.xai_formula,
       };
     }).filter(l => l.risk_level === 'CRITICAL' || l.risk_level === 'HIGH');
 
     if (!enrichedLots.length) {
-      return res.json({ advice: [], message: 'Chưa có lô hàng nào ở mức nguy cơ CRITICAL hoặc HIGH.' });
+      return res.json({ advice: [], ai_engine: 'rule-based-fallback', message: 'Chưa có lô hàng nào ở mức nguy cơ CRITICAL hoặc HIGH.' });
     }
 
     const advice = await getExpiryLiquidationAdvice(enrichedLots);
-    return res.json({ generated_at: new Date().toISOString(), total_lots: enrichedLots.length, advice });
+    return res.json({
+      generated_at: new Date().toISOString(),
+      total_lots: enrichedLots.length,
+      ai_engine: advice[0]?.ai_engine || 'rule-based-fallback',
+      advice,
+    });
   } catch (error) {
     console.error('AI liquidation advice error:', error.message);
     return res.status(500).json({ error: error.message || 'Không thể tải tư vấn xả hàng AI.' });
@@ -689,10 +632,11 @@ exports.getBellNotifications = async (req, res) => {
 // GET /api/inventory/replenishments/suggestions
 exports.getReplenishmentSuggestions = async (req, res) => {
   try {
-    const scenario = req.query.scenario || req.headers['x-scenario'] || 'NORMAL';
-    const isStormScenario = scenario === 'STORM_CENTRAL';
-    const isWeekendScenario = scenario === 'WEEKEND_PEAK';
-    const safetyMultiplier = isStormScenario ? 1.5 : (isWeekendScenario ? 1.3 : 1.0);
+    const rawScenario = req.query.scenario || req.headers['x-scenario'] || 'NORMAL';
+    const scenarioCfg = resolveScenarioConfig(rawScenario);
+    const isStormScenario = scenarioCfg.key === 'STORM_CENTRAL';
+    const isRainScenario = scenarioCfg.key === 'RAIN_FLOOD';
+    const safetyMultiplier = scenarioCfg.safetyMultiplier;
 
     const lowStockProducts = await prisma.$queryRaw`
       SELECT "product_id"::int, "product_code", "product_name", "unit", "category",
@@ -703,7 +647,7 @@ exports.getReplenishmentSuggestions = async (req, res) => {
     `;
 
     if (lowStockProducts.length === 0) {
-      return res.json({ suggestions: [], total_suppliers: 0, total_items: 0, scenario });
+      return res.json({ suggestions: [], total_suppliers: 0, total_items: 0, scenario: scenarioCfg.key });
     }
 
     const fallbackSupplier = await prisma.supplier.findFirst({ where: { is_active: true }, orderBy: { name: 'asc' } });
@@ -730,6 +674,8 @@ exports.getReplenishmentSuggestions = async (req, res) => {
       let leadTimeDays = bestLink ? Number(bestLink.lead_time_days || 2) : 2;
       if (isStormScenario && (supplier.name.includes('Đà Lạt') || supplier.name.includes('Lâm Đồng') || supplier.name.includes('Trung'))) {
         leadTimeDays += 3;
+      } else if (isStormScenario || isRainScenario) {
+        leadTimeDays += 1;
       }
       const estimatedAmount = suggestedQty * unitPrice;
 
@@ -928,24 +874,8 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
 
     const productIds = lowStockRows.map((r) => Number(r.product_id));
 
-    // 2. Lấy tốc độ xuất kho 30 ngày gần nhất để tính Sales Velocity
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-
-    const exportStats = await prisma.exportDetail.groupBy({
-      by: ['product_id'],
-      where: {
-        product_id: { in: productIds },
-        export_receipt: {
-          status: 'COMPLETED',
-          export_date: { gte: thirtyDaysAgo },
-        },
-      },
-      _sum: {
-        quantity: true,
-      },
-    });
-    const exportMap = new Map(exportStats.map((e) => [e.product_id, Number(e._sum.quantity || 0)]));
+    // 2. Lấy tốc độ xuất kho theo Thuật toán WMA + Trend (30 ngày)
+    const velocityMap = await getProductWeightedVelocityMap(prisma);
 
     // 3. Lấy bảng giá hợp đồng nhà cung cấp (ưu tiên nhà cung cấp rẻ nhất & active)
     const supplierPrices = await prisma.supplierProductPrice.findMany({
@@ -987,37 +917,38 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
       orderBy: { id: 'asc' },
     });
 
-    // 5. Xác định bối cảnh Mùa vụ & Chu kỳ ngày trong tuần (Seasonality & Scenario Injection)
-    const scenario = req.query.scenario || req.headers['x-scenario'] || 'NORMAL';
-    const isStormScenario = scenario === 'STORM_CENTRAL';
+    // 5. Xác định bối cảnh Mùa vụ & Chu kỳ ngày trong tuần (Unified Context)
+    const rawScenario = req.query.scenario || req.headers['x-scenario'] || 'NORMAL';
+    const scenarioCfg = resolveScenarioConfig(rawScenario);
+    const isStormScenario = scenarioCfg.key === 'STORM_CENTRAL';
+    const isRainScenario = scenarioCfg.key === 'RAIN_FLOOD';
     const now = new Date();
-    const dayOfWeek = now.getDay(); // 0: CN, 1: T2, ..., 5: T6, 6: T7
-    const isWeekendSurge = dayOfWeek === 4 || dayOfWeek === 5 || dayOfWeek === 6 || dayOfWeek === 0; // T5 đến CN
-    const isWeekendScenario = scenario === 'WEEKEND_PEAK' || (!isStormScenario && isWeekendSurge);
+    const dayOfWeek = now.getDay();
+    const isWeekendSurge = dayOfWeek === 5 || dayOfWeek === 6 || dayOfWeek === 0;
+    const isWeekendScenario = scenarioCfg.key === 'WEEKEND_PEAK' || (!isStormScenario && !isRainScenario && isWeekendSurge);
     const dayNames = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
     const currentDayName = dayNames[dayOfWeek];
 
-    // 6. Tính toán các chỉ số Chuỗi cung ứng (Supply Chain Engine)
+    // 6. Tính toán các chỉ số Chuỗi cung ứng (Supply Chain Engine) + XAI Trace
     const enrichedProducts = lowStockRows.map((row) => {
       const pId = Number(row.product_id);
       const currentStock = Math.max(0, Number(row.current_stock || 0));
       const minStock = Math.max(1, Number(row.min_stock || 10));
       const shortage = Math.max(0, minStock - currentStock);
 
-      const exported30d = exportMap.get(pId) || 0;
-      let baseVelocity = exported30d > 0
-        ? Number((exported30d / 30).toFixed(1))
+      const velStats = velocityMap.get(pId);
+      const hasHistory = Boolean(velStats && velStats.wmaVelocity > 0);
+      const baseVelocity = hasHistory
+        ? velStats.wmaVelocity
         : Number(Math.max(1, minStock / 10).toFixed(1));
 
       // Hệ số tăng trưởng nhu cầu theo ngày & kịch bản ngoại cảnh
       const isFreshOrBeverage = row.category === 'Thực phẩm tươi sống' || row.category === 'Đồ uống và bánh kẹo';
-      let demandMultiplier = 1.0;
-      if (isStormScenario) {
-        demandMultiplier = 1.35; // Thực phẩm thiết yếu tăng mạnh khi có bão
-      } else if (isWeekendScenario && isFreshOrBeverage) {
-        demandMultiplier = 1.40; // Đồ uống & BBQ cuối tuần
+      let demandMultiplier = scenarioCfg.demandMultiplier;
+      if (isWeekendScenario && isFreshOrBeverage) {
+        demandMultiplier = Math.max(demandMultiplier, 1.35);
       }
-      const forecastVelocity = Number((baseVelocity * demandMultiplier).toFixed(1));
+      const forecastVelocity = Number((baseVelocity * demandMultiplier).toFixed(2));
 
       const bestLink = supplierPrices.find((sp) => sp.product_id === pId);
       const recentImport = recentImports.find((imp) => imp.product_id === pId);
@@ -1025,15 +956,17 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
       const supplierId = bestLink?.supplier_id || recentImport?.import_receipt?.supplier_id || defaultActiveSupplier?.id || 1;
       const supplierName = bestLink?.supplier?.name || recentImport?.import_receipt?.supplier?.name || defaultActiveSupplier?.name || 'Nhà cung cấp đối tác';
       const contractPrice = bestLink ? Number(bestLink.contract_price) : (recentImport ? Number(recentImport.unit_price) : 50000);
-      
-      let leadTimeDays = bestLink?.lead_time_days || 2;
+      const distanceKm = bestLink?.supplier?.distance_km ? Number(bestLink.supplier.distance_km) : 25;
+
+      const baseLeadTime = bestLink?.lead_time_days || 2;
+      let leadTimeDays = baseLeadTime;
       if (isStormScenario && (supplierName.includes('Đà Lạt') || supplierName.includes('Lâm Đồng') || supplierName.includes('Trung'))) {
-        leadTimeDays += 3; // Mưa bão sạt lở đèo Bảo Lộc trễ 3 ngày
-      } else if (isStormScenario) {
-        leadTimeDays += 1; // Triều cường / mưa ngập cục bộ các tuyến liên tỉnh trễ 1 ngày
+        leadTimeDays += 3;
+      } else if (isStormScenario || isRainScenario) {
+        leadTimeDays += 1;
       }
 
-      const safetyMultiplier = isStormScenario ? 1.6 : (isWeekendScenario ? 1.3 : 1.0);
+      const safetyMultiplier = scenarioCfg.safetyMultiplier;
       const safetyStock = Math.ceil(minStock * 0.4 * safetyMultiplier);
       const reorderPoint = Math.ceil((forecastVelocity * leadTimeDays) + safetyStock);
       const runoutDays = forecastVelocity > 0 ? Number((currentStock / forecastVelocity).toFixed(1)) : 999;
@@ -1053,9 +986,11 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
 
       let surgeNote = '';
       if (isStormScenario) {
-        surgeNote = ` Cảnh báo Thời tiết xấu & Triều cường ngập úng: Lead time +${leadTimeDays - 2} ngày, tồn an toàn nâng x1.6.`;
+        surgeNote = ` Cảnh báo Bão lũ & Ngập úng: Lead time +${leadTimeDays - baseLeadTime} ngày, tồn an toàn nâng x${safetyMultiplier}.`;
+      } else if (isRainScenario) {
+        surgeNote = ` Cảnh báo Mưa lớn ngập cục bộ: Lead time +${leadTimeDays - baseLeadTime} ngày, tồn an toàn nâng x${safetyMultiplier}.`;
       } else if (isWeekendScenario && isFreshOrBeverage) {
-        surgeNote = ` Dự báo cao điểm cuối tuần (${currentDayName}): nhu cầu tăng +40%.`;
+        surgeNote = ` Dự báo cao điểm cuối tuần (${currentDayName}): nhu cầu tăng x${demandMultiplier}.`;
       }
 
       return {
@@ -1069,7 +1004,7 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
         shortage,
         daily_velocity: forecastVelocity,
         base_velocity: baseVelocity,
-        surge_active: isWeekendSurge && isFreshOrBeverage,
+        surge_active: isWeekendScenario && isFreshOrBeverage,
         runout_days: runoutDays,
         lead_time_days: leadTimeDays,
         safety_stock: safetyStock,
@@ -1079,6 +1014,25 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
         supplier_name: supplierName,
         estimated_price: contractPrice,
         priority,
+        xai_trace: {
+          inputs: {
+            current_stock: currentStock,
+            min_stock: minStock,
+            export_30d_total: velStats?.totalQty30 || 0,
+            distance_km: distanceKm,
+            base_lead_time: baseLeadTime,
+            scenario: scenarioCfg.label,
+          },
+          steps: [
+            hasHistory
+              ? `WMA(30d) = (0.5×${velStats.avg7} + 0.3×${velStats.avg8_15} + 0.2×${velStats.avg16_30}) × Trend(${velStats.trendFactor}) = ${baseVelocity}/ngày`
+              : `Chưa có lịch sử xuất 30d ➔ Tốc độ ước lượng = ${baseVelocity}/ngày`,
+            `D_adj = ${baseVelocity} × K_nhu_cầu(${demandMultiplier}) = ${forecastVelocity}/ngày`,
+            `LeadTime_adj = ${baseLeadTime} + ${leadTimeDays - baseLeadTime} (ngoại cảnh) = ${leadTimeDays} ngày`,
+            `SS_động = ⌈${minStock} × 0.4 × ${safetyMultiplier}⌉ = ${safetyStock}`,
+            `ROP_động = ⌈(${forecastVelocity} × ${leadTimeDays}) + ${safetyStock}⌉ = ${reorderPoint} ➔ Đề xuất nhập +${suggestedQty} ${row.unit || 'sp'}`,
+          ],
+        },
         baseline_reason: `Tồn kho ${currentStock}/${minStock} ${row.unit || 'cái'}. Tốc độ bán ${forecastVelocity} ${row.unit || 'cái'}/ngày, dự kiến cạn trong ${runoutDays} ngày.${surgeNote}`,
       };
     });
@@ -1089,16 +1043,14 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
     return res.json({
       generated_at: new Date().toISOString(),
       low_stock_count: lowStockRows.length,
+      ai_engine: suggestions[0]?.ai_engine || 'rule-based-fallback',
       market_context: {
-        scenario,
+        scenario: scenarioCfg.key,
+        scenario_label: scenarioCfg.label,
         current_day: currentDayName,
         is_weekend_surge: isWeekendScenario,
         is_storm_scenario: isStormScenario,
-        note: isStormScenario
-          ? 'Áp dụng kịch bản khẩn cấp: Thời tiết xấu & Triều cường ngập úng Nam Bộ (Lead time +1 đến +3 ngày, Tồn an toàn x1.6)'
-          : isWeekendScenario
-          ? 'Áp dụng hệ số đón đầu cao điểm cuối tuần (+40% cho thực phẩm & đồ uống)'
-          : 'Áp dụng chu kỳ bán hàng ngày thường ổn định',
+        note: scenarioCfg.description,
       },
       suggestions,
     });
@@ -1113,14 +1065,17 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
 // GET /api/inventory/forecast/risk-48h
 exports.get48hRiskProducts = async (req, res) => {
   try {
-    const { weather = 'NORMAL', weekend_factor } = req.query;
+    const { scenario, weather = 'NORMAL', weekend_factor } = req.query;
+    const activeScenario = scenario || weather || 'NORMAL';
     const result = await calculateDynamicInventoryRisk({
+      scenario: activeScenario,
       weather,
       customWeekendFactor: weekend_factor ? Number(weekend_factor) : null,
     });
 
     return res.json({
       success: true,
+      scenario_factors: SCENARIO_FACTORS,
       weather_factors: WEATHER_FACTORS,
       context: result.context,
       total_critical: result.top_48h_risk.length,
@@ -1141,11 +1096,13 @@ exports.get48hRiskProducts = async (req, res) => {
 // GET /api/inventory/forecast/runout
 exports.getRunoutForecast = async (req, res) => {
   try {
-    const { productId, days = 14, weather = 'NORMAL' } = req.query;
+    const { productId, days = 14, scenario, weather = 'NORMAL', weekend_factor } = req.query;
     const forecast = await generateRunoutForecast({
       productId: productId ? Number(productId) : null,
       days: Number(days),
+      scenario: scenario || weather || 'NORMAL',
       weather,
+      customWeekendFactor: weekend_factor ? Number(weekend_factor) : null,
     });
 
     return res.json({
@@ -1155,5 +1112,19 @@ exports.getRunoutForecast = async (req, res) => {
   } catch (error) {
     console.error('Error generating runout forecast:', error);
     return res.status(500).json({ success: false, error: 'Không thể tạo biểu đồ dự báo cạn kho.' });
+  }
+};
+
+// GET /api/inventory/forecast/backtest
+exports.getForecastBacktest = async (req, res) => {
+  try {
+    const evaluation = await evaluateForecastModel(prisma);
+    return res.json({
+      success: true,
+      evaluation,
+    });
+  } catch (error) {
+    console.error('Error evaluating forecast model:', error);
+    return res.status(500).json({ success: false, error: 'Không thể đánh giá sai số mô hình dự báo.' });
   }
 };

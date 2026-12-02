@@ -75,6 +75,7 @@ export default function NewExportPage() {
   const [distanceKm, setDistanceKm] = useState(null);
   const [estimatedDeliveryDays, setEstimatedDeliveryDays] = useState(null);
   const [geocoding, setGeocoding] = useState(false);
+  const [showDeliveryMap, setShowDeliveryMap] = useState(false);
 
   const handleGeocodeAddress = async () => {
     if (!deliveryAddress || deliveryAddress.trim().length < 5) {
@@ -153,40 +154,61 @@ export default function NewExportPage() {
     const params = new URLSearchParams(window.location.search);
     if (params.get('draft') !== 'liquidation' || products.length === 0) return;
 
-    queueMicrotask(() => {
+    const loadDraft = async () => {
       try {
         const rawDraft = localStorage.getItem('liquidationDraft');
         if (!rawDraft) return;
 
         const draft = JSON.parse(rawDraft);
         if (draft.reason) setReason(draft.reason);
+        if (draft.supplierId) setSupplierId(String(draft.supplierId));
         if (draft.customerName) setCustomerName(draft.customerName);
         if (draft.note) setNote(draft.note);
 
         if (Array.isArray(draft.items) && draft.items.length > 0) {
-          const loadedItems = draft.items.map((it, idx) => {
-            const matchProduct = products.find((p) => String(p.id) === String(it.productId) || p.product_code === String(it.productId));
-            return {
-              _key: `draft-item-${idx + 1}`,
-              productId: matchProduct ? matchProduct.id : (products[0]?.id || ''),
-              productName: matchProduct ? matchProduct.name : it.productName,
-              productCode: matchProduct ? matchProduct.product_code : '',
-              unit: matchProduct ? matchProduct.unit : 'cái',
-              quantity: String(it.quantity || 50),
-              sellingPrice: String(it.sellingPrice || 0),
-              totalAmount: (Number(it.quantity) || 0) * (Number(it.sellingPrice) || 0),
-              importDetailId: it.importDetailId ? Number(it.importDetailId) : '',
-              lots: [],
-              showLots: false,
-            };
-          });
+          const loadedItems = await Promise.all(
+            draft.items.map(async (it, idx) => {
+              const matchProduct = products.find(
+                (p) => String(p.id) === String(it.productId) || p.product_code === String(it.productId)
+              );
+              const targetProductId = matchProduct ? matchProduct.id : (products[0]?.id || '');
+              let fetchedLots = [];
+              if (targetProductId) {
+                try {
+                  const lotRes = await api.get(`/inventory/lots/${targetProductId}`);
+                  fetchedLots = lotRes.data?.lots || [];
+                } catch {
+                  fetchedLots = [];
+                }
+              }
+
+              return {
+                _key: `draft-item-${idx + 1}`,
+                productId: String(targetProductId),
+                productName: matchProduct ? matchProduct.name : it.productName,
+                productCode: matchProduct ? matchProduct.product_code : '',
+                unit: matchProduct ? matchProduct.unit : 'cái',
+                quantity: String(it.quantity || 1),
+                sellingPrice: String(it.sellingPrice ?? 0),
+                totalAmount: (Number(it.quantity) || 0) * (Number(it.sellingPrice) || 0),
+                importDetailId: it.importDetailId ? String(it.importDetailId) : '',
+                lots: fetchedLots,
+                showLots: Boolean(it.importDetailId),
+              };
+            })
+          );
           setItems(loadedItems);
         }
         localStorage.removeItem('liquidationDraft');
       } catch (err) {
         console.error('Failed to read liquidationDraft:', err);
       }
-    });
+    };
+
+    const timer = setTimeout(() => {
+      loadDraft();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [products]);
 
   useEffect(() => {
@@ -668,33 +690,44 @@ export default function NewExportPage() {
         </section>
 
         {reason === 'SELL' && (
-          <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-            <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
                 <MapPin className="h-5 w-5 text-indigo-500" />
-                Vị trí giao hàng & Tuyến đường dự kiến (OSRM)
-              </h2>
-              {distanceKm !== null && (
-                <div className="text-sm font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-50 px-3 py-1.5 rounded-lg dark:bg-emerald-950/30">
-                  Cự ly: {distanceKm} km — Dự kiến: {estimatedDeliveryDays === 0 ? 'Trong ngày' : `${estimatedDeliveryDays} ngày`}
-                </div>
-              )}
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Định vị & Tuyến giao hàng (Tùy chọn)
+                </h2>
+                {distanceKm !== null && (
+                  <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-50 px-2.5 py-1 rounded-lg dark:bg-emerald-950/30">
+                    Cự ly: {distanceKm} km — Dự kiến: {estimatedDeliveryDays === 0 ? 'Trong ngày' : `${estimatedDeliveryDays} ngày`}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDeliveryMap((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition"
+              >
+                {showDeliveryMap ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                {showDeliveryMap ? 'Thu gọn bản đồ' : 'Mở bản đồ chọn điểm giao'}
+              </button>
             </div>
-            <div className="h-[400px] w-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 relative z-0">
-              <SupplierMap
-                mode="select"
-                selectedLat={latitude || 10.762622}
-                selectedLng={longitude || 106.660172}
-                onPositionSelected={(lat, lng, distance) => {
-                  setLatitude(lat);
-                  setLongitude(lng);
-                  setDistanceKm(distance);
-                  // Calculate ETA: 1 day per 50km
-                  const days = Math.floor(distance / 50) + (distance % 50 > 0 ? 1 : 0) - 1;
-                  setEstimatedDeliveryDays(Math.max(0, days));
-                }}
-              />
-            </div>
+            {showDeliveryMap && (
+              <div className="mt-4 h-[360px] w-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 relative z-0">
+                <SupplierMap
+                  mode="select"
+                  selectedLat={latitude || 10.762622}
+                  selectedLng={longitude || 106.660172}
+                  onPositionSelected={(lat, lng, distance) => {
+                    setLatitude(lat);
+                    setLongitude(lng);
+                    setDistanceKm(distance);
+                    const days = Math.floor(distance / 50) + (distance % 50 > 0 ? 1 : 0) - 1;
+                    setEstimatedDeliveryDays(Math.max(0, days));
+                  }}
+                />
+              </div>
+            )}
           </section>
         )}
 

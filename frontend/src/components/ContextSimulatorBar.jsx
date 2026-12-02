@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   CloudRain,
+  CloudLightning,
   Sun,
   Sparkles,
   ChevronDown,
@@ -16,6 +17,7 @@ import { useScenarioStore, SCENARIO_CONFIGS } from '@/store/useScenarioStore';
 const ICONS = {
   Sun: Sun,
   CloudRain: CloudRain,
+  CloudLightning: CloudLightning,
   Sparkles: Sparkles,
 };
 

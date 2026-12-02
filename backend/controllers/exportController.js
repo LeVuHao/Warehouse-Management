@@ -266,6 +266,51 @@ exports.create = async (req, res) => {
           continue;
         }
 
+        // ── Allocate explicit clearance lot if requested_lot_id is provided for SELL ──
+        if (reason !== 'RETURN' && requested_lot_id) {
+          const lotRows = await tx.$queryRaw`
+            SELECT vls.lot_id, vls.product_id, vls.available_lot_stock::int, vls.expiry_date, vls.batch_code
+            FROM v_lot_stock vls
+            WHERE vls.lot_id = ${requested_lot_id}
+              AND vls.product_id = ${product_id}
+              AND vls.available_lot_stock > 0
+              AND (vls.expiry_date IS NULL OR vls.expiry_date >= CURRENT_DATE)
+          `;
+
+          if (!lotRows.length) {
+            throw new Error('Lô hàng xả đã chọn đã hết hạn hoặc không còn tồn khả dụng.');
+          }
+
+          const lot = lotRows[0];
+          if (lot.available_lot_stock < qty_needed) {
+            throw new Error(`Lô "${lot.batch_code || requested_lot_id}" chỉ còn ${lot.available_lot_stock}, không đủ để xuất ${qty_needed}.`);
+          }
+
+          await tx.exportDetail.create({
+            data: {
+              receipt_id: receipt.id,
+              product_id,
+              import_detail_id: requested_lot_id,
+              quantity: qty_needed,
+              selling_price,
+            },
+          });
+
+          const lotDetail = await tx.importDetail.findUnique({
+            where: { id: requested_lot_id },
+            select: { location_id: true },
+          });
+          if (lotDetail?.location_id) {
+            await tx.location.update({
+              where: { id: lotDetail.location_id },
+              data: { current_occupied: { decrement: qty_needed } },
+            });
+          }
+
+          totalAmount += qty_needed * selling_price;
+          continue;
+        }
+
         let lots;
         if (reason === 'RETURN') {
           lots = await tx.$queryRaw`

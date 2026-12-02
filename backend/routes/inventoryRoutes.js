@@ -21,5 +21,6 @@ router.get('/replenishments/suggestions', inventoryController.getReplenishmentSu
 router.get('/replenishments/ai-suggest', requireAdmin, inventoryController.getAiReplenishmentSuggestions);
 router.get('/forecast/risk-48h', inventoryController.get48hRiskProducts);
 router.get('/forecast/runout', inventoryController.getRunoutForecast);
+router.get('/forecast/backtest', inventoryController.getForecastBacktest);
 
 module.exports = router;
