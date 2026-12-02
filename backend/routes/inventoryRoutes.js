@@ -12,6 +12,7 @@ router.get('/dashboard', inventoryController.getDashboard);
 router.get('/alerts', inventoryController.getAlerts);
 router.post('/alerts/dispose', requireAdmin, inventoryController.disposeLot);
 router.post('/alerts/send-email', requireAdmin, inventoryController.sendLowStockEmail);
+router.get('/alerts/ai-liquidation', requireAdmin, inventoryController.getAiLiquidationAdvice);
 router.get('/stats', inventoryController.getStats);
 router.get('/lots/:productId', inventoryController.getProductLots);
 router.get('/returnable-products', inventoryController.getReturnableProducts);

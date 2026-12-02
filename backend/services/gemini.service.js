@@ -130,4 +130,139 @@ Trả về ĐÚNG định dạng JSON array sau (không thêm markdown ngoài JS
   }
 }
 
-module.exports = { getReplenishmentSuggestions };
+module.exports = { getReplenishmentSuggestions, getExpiryLiquidationAdvice };
+
+/**
+ * Gemini AI: Tư vấn kịch bản xả hàng thông minh cho các lô sắp hết hạn.
+ * @param {Array} enrichedLots - Danh sách lô hàng có nguy cơ cao kèm chỉ số rủi ro
+ * @returns {Array} Danh sách tư vấn hành động theo từng lô
+ */
+async function getExpiryLiquidationAdvice(enrichedLots) {
+  // Fallback thuật toán nội bộ — không cần Gemini API key
+  const computeFallbackAdvice = () => enrichedLots.map(lot => {
+    let action_type, discount_pct, reason, urgency;
+    const d = lot.days_until_expiry;
+    const qty = lot.available_qty;
+    const lossRisk = (lot.potential_loss || 0).toLocaleString('vi-VN');
+
+    if (d <= 0) {
+      action_type = 'DISPOSE';
+      discount_pct = 0;
+      urgency = 'CRITICAL';
+      reason = `Lô hàng ${lot.batch_code} đã quá hạn sử dụng. Lập phiếu tiêu hủy ngay để xử lý ${qty} ${lot.unit} còn tồn, tránh vi phạm vệ sinh an toàn thực phẩm.`;
+    } else if (d <= 7) {
+      action_type = 'EMERGENCY_SELL';
+      discount_pct = 40;
+      urgency = 'CRITICAL';
+      reason = `Chỉ còn ${d} ngày đến hạn — tốc độ bán hiện tại ${lot.daily_velocity} ${lot.unit}/ngày cần ${lot.days_needed_to_sell} ngày để hết hàng. Áp dụng ngay chiết khấu 40% để thu hồi vốn ${lossRisk} đ, hoặc liên hệ NCC thương lượng đổi trả.`;
+    } else if (d <= 15) {
+      action_type = 'RETURN_OR_DISCOUNT';
+      discount_pct = 30;
+      urgency = 'HIGH';
+      reason = `Lô ${lot.batch_code} còn ${d} ngày, cần ${lot.days_needed_to_sell} ngày để bán hết với tốc độ ${lot.daily_velocity} ${lot.unit}/ngày. Liên hệ NCC thương lượng đổi trả trước, nếu không thực hiện đề xuất chiết khấu 30% để đẩy nhanh vòng quay.`;
+    } else {
+      action_type = 'PROMOTIONAL_DISCOUNT';
+      discount_pct = 15;
+      urgency = 'MEDIUM';
+      reason = `Lô ${lot.batch_code} còn ${d} ngày với ${qty} ${lot.unit} tồn kho. Tốc độ bán ${lot.daily_velocity} ${lot.unit}/ngày cần ${lot.days_needed_to_sell} ngày để hết — cần can thiệp sớm. Triển khai chương trình khuyến mãi chiết khấu 15% để tăng tốc độ tiêu thụ.`;
+    }
+
+    return {
+      lot_id: lot.lot_id,
+      product_code: lot.product_code,
+      product_name: lot.product_name,
+      batch_code: lot.batch_code,
+      days_until_expiry: d,
+      available_qty: qty,
+      unit: lot.unit,
+      risk_level: lot.risk_level,
+      action_type,
+      discount_pct,
+      urgency,
+      reason,
+      estimated_recovery: discount_pct > 0
+        ? parseFloat((qty * lot.unit_price * (1 - discount_pct / 100)).toFixed(0))
+        : 0,
+      potential_loss: lot.potential_loss,
+    };
+  });
+
+  if (!process.env.GEMINI_API_KEY) {
+    console.log('[AI Liquidation] GEMINI_API_KEY chưa cấu hình, kích hoạt thuật toán nội bộ.');
+    return computeFallbackAdvice();
+  }
+
+  const prompt = `
+Bạn là Chuyên gia Quản lý Hàng hóa (Merchandise Risk Manager) tại tổng kho FMCG Việt Nam.
+Dưới đây là danh sách lô hàng có NGUY CƠ HẾT HẠN trước khi bán hết, kèm các chỉ số rủi ro đã được tính toán:
+
+--- DỮ LIỆU LÔ HÀNG CÓ NGUY CƠ ---
+${JSON.stringify(enrichedLots.map(l => ({
+    lot_id: l.lot_id,
+    product_name: l.product_name,
+    batch_code: l.batch_code,
+    unit: l.unit,
+    days_until_expiry: `${l.days_until_expiry} ngày`,
+    available_qty: l.available_qty,
+    daily_velocity: `${l.daily_velocity} ${l.unit}/ngày`,
+    days_needed_to_sell: `${l.days_needed_to_sell} ngày`,
+    unit_price: l.unit_price,
+    potential_loss_vnd: l.potential_loss,
+    risk_level: l.risk_level,
+  })), null, 2)}
+
+Nhiệm vụ: Với mỗi lô hàng, hãy đề xuất kịch bản xử lý xả hàng CỤ THỂ nhất:
+- Nếu days_until_expiry <= 7: Ưu tiên trả NCC (nếu còn hạn) hoặc chiết khấu 35-45% để thu hồi vốn tối đa.
+- Nếu days_until_expiry 8-15: Đề xuất chiết khấu 20-35% kết hợp combo/bundle bán kèm.
+- Nếu days_until_expiry 16-30: Đề xuất chương trình khuyến mãi nhẹ 10-20%, đặt ở vị trí trưng bày ưu tiên.
+- Chỉ dẫn loại hành động (action_type): EMERGENCY_SELL | RETURN_OR_DISCOUNT | PROMOTIONAL_DISCOUNT | DISPOSE
+- Viết reason bằng tiếng Việt chuyên nghiệp Logistics, nêu rõ nguy cơ tài chính và hành động cụ thể.
+
+Trả về ĐÚNG định dạng JSON array (không thêm markdown):
+[
+  {
+    "lot_id": <số>,
+    "action_type": "EMERGENCY_SELL | RETURN_OR_DISCOUNT | PROMOTIONAL_DISCOUNT | DISPOSE",
+    "discount_pct": <số nguyên 0-50>,
+    "urgency": "CRITICAL | HIGH | MEDIUM",
+    "reason": "<phân tích 2-3 câu chuyên sâu>"
+  }
+]`;
+
+  try {
+    const { GoogleGenerativeAI } = require('@google/generative-ai');
+    const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+    const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash' });
+    const result = await model.generateContent(prompt);
+    const text = result.response.text().trim();
+
+    const jsonMatch = text.match(/\[[\s\S]*\]/);
+    if (!jsonMatch) throw new Error('Gemini không trả về JSON hợp lệ');
+
+    const aiOutputs = JSON.parse(jsonMatch[0]);
+
+    return enrichedLots.map(lot => {
+      const aiItem = aiOutputs.find(x => Number(x.lot_id) === Number(lot.lot_id));
+      const discount = aiItem?.discount_pct ?? (lot.days_until_expiry <= 7 ? 40 : lot.days_until_expiry <= 15 ? 30 : 15);
+      return {
+        lot_id: lot.lot_id,
+        product_code: lot.product_code,
+        product_name: lot.product_name,
+        batch_code: lot.batch_code,
+        days_until_expiry: lot.days_until_expiry,
+        available_qty: lot.available_qty,
+        unit: lot.unit,
+        risk_level: lot.risk_level,
+        action_type: aiItem?.action_type || 'PROMOTIONAL_DISCOUNT',
+        discount_pct: discount,
+        urgency: aiItem?.urgency || lot.risk_level,
+        reason: aiItem?.reason || `Lô ${lot.batch_code} cần can thiệp xả hàng để tránh thiệt hại tài chính.`,
+        estimated_recovery: parseFloat((lot.available_qty * lot.unit_price * (1 - discount / 100)).toFixed(0)),
+        potential_loss: lot.potential_loss,
+      };
+    });
+  } catch (err) {
+    console.warn('[AI Liquidation] Gemini API error (fallback to internal):', err.message);
+    return computeFallbackAdvice();
+  }
+}
