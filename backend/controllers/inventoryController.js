@@ -1,6 +1,11 @@
 const { PrismaClient } = require('@prisma/client');
 const { sendLowStockAlert } = require('../services/email.service');
 const { getReplenishmentSuggestions, getExpiryLiquidationAdvice } = require('../services/gemini.service');
+const {
+  WEATHER_FACTORS,
+  calculateDynamicInventoryRisk,
+  generateRunoutForecast,
+} = require('../services/inventoryForecastService');
 
 const prisma = new PrismaClient();
 
@@ -1102,5 +1107,53 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
     return res.status(500).json({
       error: error.message || 'Không thể tạo gợi ý bổ sung hàng AI.',
     });
+  }
+};
+
+// GET /api/inventory/forecast/risk-48h
+exports.get48hRiskProducts = async (req, res) => {
+  try {
+    const { weather = 'NORMAL', weekend_factor } = req.query;
+    const result = await calculateDynamicInventoryRisk({
+      weather,
+      customWeekendFactor: weekend_factor ? Number(weekend_factor) : null,
+    });
+
+    return res.json({
+      success: true,
+      weather_factors: WEATHER_FACTORS,
+      context: result.context,
+      total_critical: result.top_48h_risk.length,
+      top_48h_risk: result.top_48h_risk,
+      summary: {
+        out_of_stock: result.all_products.filter((p) => p.risk_level === 'OUT_OF_STOCK').length,
+        critical_48h: result.top_48h_risk.length,
+        warning_rop: result.all_products.filter((p) => p.risk_level === 'WARNING').length,
+        safe: result.all_products.filter((p) => p.risk_level === 'SAFE').length,
+      },
+    });
+  } catch (error) {
+    console.error('Error calculating 48h risk:', error);
+    return res.status(500).json({ success: false, error: 'Không thể tính toán rủi ro đứt gãy 48h.' });
+  }
+};
+
+// GET /api/inventory/forecast/runout
+exports.getRunoutForecast = async (req, res) => {
+  try {
+    const { productId, days = 14, weather = 'NORMAL' } = req.query;
+    const forecast = await generateRunoutForecast({
+      productId: productId ? Number(productId) : null,
+      days: Number(days),
+      weather,
+    });
+
+    return res.json({
+      success: true,
+      forecast,
+    });
+  } catch (error) {
+    console.error('Error generating runout forecast:', error);
+    return res.status(500).json({ success: false, error: 'Không thể tạo biểu đồ dự báo cạn kho.' });
   }
 };
