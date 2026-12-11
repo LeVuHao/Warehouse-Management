@@ -1,90 +1,121 @@
 /**
- * Service AI & Toán học Chuỗi cung ứng (Supply Chain Intelligence Engine)
- * - Tổng hợp dữ liệu lịch sử 30 ngày với Thuật toán Trung bình Trượt Có Trọng Số (WMA) & Xu hướng (Trend)
- * - Tính Điểm đặt hàng lại động (ROP_dynamic) & Dự báo cạn kho (Runout Forecast)
- * - Tính Chỉ số Rủi ro Hết hạn (ExpiryRiskIndex)
- * - Đánh giá chất lượng mô hình bằng Backtesting (MAE, RMSE, MAPE) trên tập Train/Test
+ * Service AI Khuyến nghị & Toán học Chuỗi cung ứng (Intelligent Recommender & Supply Chain Engine)
+ * 1. Tốc độ tiêu thụ: Trung bình Trượt Có Trọng Số (WMA) + Xu hướng (Trend)
+ * 2. Khuyến nghị Ngoại cảnh nhẹ nhàng theo mùa vụ (Mùa mưa tích trữ đồ khô vs đẩy bán đồ nhạy ẩm; Cuối tuần)
+ * 3. Khuyến nghị Xếp hạng Nhà cung cấp Đa tiêu chí (Multi-Criteria Supplier Ranking: Giá + Tốc độ + QC + Cự ly)
+ * 4. Khuyến nghị Combo / Sản phẩm xuất kèm (Market Basket Association Rules: Support, Confidence, Lift)
+ * 5. Chỉ số Rủi ro Hết hạn (ExpiryRiskIndex) & Đánh giá Mô hình Backtesting (MAE, RMSE, MAPE)
  */
 
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 
-// Chuẩn hóa ngữ cảnh ngoại cảnh hợp nhất toàn hệ thống (Single Source of Truth)
 const SCENARIO_FACTORS = {
   NORMAL: {
     key: 'NORMAL',
-    label: 'Ngày thường (Ổn định)',
+    label: 'Ngày thường (Thời tiết ổn định)',
     weatherMultiplier: 1.0,
     demandMultiplier: 1.0,
     safetyMultiplier: 1.0,
-    description: 'Vận hành chuẩn theo định mức ROP & FEFO. Thời tiết thuận lợi.',
+    description: 'Vận hành chuẩn theo định mức WMA + ROP động & FEFO. Thời tiết thuận lợi.',
   },
-  RAIN_FLOOD: {
-    key: 'RAIN_FLOOD',
-    label: 'Mưa lớn & Ngập cục bộ',
-    weatherMultiplier: 1.25,
+  RAINY_SEASON: {
+    key: 'RAINY_SEASON',
+    label: 'Mùa mưa & Độ ẩm cao',
+    weatherMultiplier: 1.2,
     demandMultiplier: 1.15,
-    safetyMultiplier: 1.25,
-    description: 'Mưa lớn gây ngập cục bộ một số tuyến nội đô/QL1A, giao hàng chậm 0.5–1 ngày.',
-  },
-  STORM_CENTRAL: {
-    key: 'STORM_CENTRAL',
-    label: 'Bão lũ, Triều cường & Sạt lở đèo',
-    weatherMultiplier: 1.6,
-    demandMultiplier: 1.25,
-    safetyMultiplier: 1.6,
-    description: 'Mưa bão lớn, triều cường ngập úng Nam Bộ & sạt lở đèo Bảo Lộc. Lead time trễ 2–3 ngày.',
+    safetyMultiplier: 1.2,
+    description:
+      'Mùa mưa ẩm: Khuyến nghị nhập tích trữ nhẹ (+20%) nhóm đồ khô/mì/gia vị; nhắc đẩy bán hoặc giảm giá nhẹ (10–15%) nhóm rau tươi, bánh quy dễ ẩm.',
   },
   WEEKEND_PEAK: {
     key: 'WEEKEND_PEAK',
-    label: 'Cao điểm Cuối tuần & Lễ hội',
-    weatherMultiplier: 1.1,
-    demandMultiplier: 1.35,
-    safetyMultiplier: 1.3,
-    description: 'Sức mua đồ uống, bia, thực phẩm tươi sống tăng đột biến +35% đến +50%.',
+    label: 'Cao điểm Cuối tuần & Lễ',
+    weatherMultiplier: 1.05,
+    demandMultiplier: 1.3,
+    safetyMultiplier: 1.25,
+    description: 'Sức mua bia, nước giải khát và thực phẩm tươi sống tăng nhẹ +25% đến +35% dịp cuối tuần.',
   },
 };
 
-// Backward-compatible mapping cho WEATHER_FACTORS
 const WEATHER_FACTORS = {
   NORMAL: { key: 'NORMAL', label: SCENARIO_FACTORS.NORMAL.label, multiplier: 1.0 },
-  RAIN: { key: 'RAIN_FLOOD', label: SCENARIO_FACTORS.RAIN_FLOOD.label, multiplier: 1.25 },
-  RAIN_FLOOD: { key: 'RAIN_FLOOD', label: SCENARIO_FACTORS.RAIN_FLOOD.label, multiplier: 1.25 },
-  STORM: { key: 'STORM_CENTRAL', label: SCENARIO_FACTORS.STORM_CENTRAL.label, multiplier: 1.6 },
-  STORM_CENTRAL: { key: 'STORM_CENTRAL', label: SCENARIO_FACTORS.STORM_CENTRAL.label, multiplier: 1.6 },
-  WEEKEND_PEAK: { key: 'WEEKEND_PEAK', label: SCENARIO_FACTORS.WEEKEND_PEAK.label, multiplier: 1.1 },
+  RAINY_SEASON: { key: 'RAINY_SEASON', label: SCENARIO_FACTORS.RAINY_SEASON.label, multiplier: 1.2 },
+  RAIN_FLOOD: { key: 'RAINY_SEASON', label: SCENARIO_FACTORS.RAINY_SEASON.label, multiplier: 1.2 },
+  STORM_CENTRAL: { key: 'RAINY_SEASON', label: SCENARIO_FACTORS.RAINY_SEASON.label, multiplier: 1.2 },
+  RAIN: { key: 'RAINY_SEASON', label: SCENARIO_FACTORS.RAINY_SEASON.label, multiplier: 1.2 },
+  STORM: { key: 'RAINY_SEASON', label: SCENARIO_FACTORS.RAINY_SEASON.label, multiplier: 1.2 },
+  WEEKEND_PEAK: { key: 'WEEKEND_PEAK', label: SCENARIO_FACTORS.WEEKEND_PEAK.label, multiplier: 1.05 },
 };
 
 function resolveScenarioConfig(scenario = 'NORMAL', weather = null) {
   const candidate = String(scenario || weather || 'NORMAL').toUpperCase();
-  if (candidate === 'RAIN') return SCENARIO_FACTORS.RAIN_FLOOD;
-  if (candidate === 'STORM') return SCENARIO_FACTORS.STORM_CENTRAL;
+  if (['RAIN', 'RAIN_FLOOD', 'STORM', 'STORM_CENTRAL', 'RAINY_SEASON'].includes(candidate)) {
+    return SCENARIO_FACTORS.RAINY_SEASON;
+  }
   return SCENARIO_FACTORS[candidate] || SCENARIO_FACTORS.NORMAL;
 }
 
 /**
- * Hệ số rủi ro khoảng cách địa lý f(Distance)
- * Base: 0–50km = 1.0; mỗi 100km tiếp theo rủi ro trễ tăng ~5%
+ * Phân loại hành vi sản phẩm theo mùa mưa ẩm
  */
+function getSeasonalProductRole(product = {}) {
+  const name = String(product.product_name || product.name || '').toLowerCase();
+  const cat = String(product.category || '');
+
+  // Nhóm dễ ẩm mốc hoặc hư hỏng nhanh khi độ ẩm cao -> nhắc đẩy bán/giảm giá nhẹ, không ôm kho
+  if (
+    cat === 'Thực phẩm tươi sống' ||
+    name.includes('bánh quy') ||
+    name.includes('snack') ||
+    name.includes('đường') ||
+    name.includes('rau') ||
+    name.includes('xà lách')
+  ) {
+    return {
+      role: 'HUMIDITY_SENSITIVE',
+      badge: 'Nhạy độ ẩm — Ưu tiên đẩy bán',
+      rainyDemandFactor: 0.95,
+      rainySafetyFactor: 1.0,
+      rainyAdvice: 'Hàng nhạy ẩm/date ngắn mùa mưa: không nhập ôm ồ ạt, nhắc đẩy bán hoặc giảm giá nhẹ 10–15% để quay vòng vốn.',
+    };
+  }
+
+  // Nhóm đồ khô thiết yếu tích trữ mùa mưa -> khuyến nghị nhập dự trữ thêm nhẹ
+  if (cat === 'Thực phẩm khô và Nhu yếu phẩm') {
+    return {
+      role: 'DRY_STOCKPILE',
+      badge: 'Tích trữ mùa mưa (+20%)',
+      rainyDemandFactor: 1.2,
+      rainySafetyFactor: 1.25,
+      rainyAdvice: 'Hàng thiết yếu tích trữ mùa mưa: nhu cầu dự trữ tại gia tăng ~20%, khuyến nghị nhập tăng cường nhẹ.',
+    };
+  }
+
+  return {
+    role: 'STANDARD',
+    badge: 'Ổn định',
+    rainyDemandFactor: 1.05,
+    rainySafetyFactor: 1.1,
+    rainyAdvice: 'Nhu cầu ổn định theo định mức tiêu chuẩn.',
+  };
+}
+
 function getDistanceMultiplier(distanceKm) {
   const dist = Number(distanceKm || 20);
   if (dist <= 50) return 1.0;
   return Number((1.0 + (dist - 50) * 0.0005).toFixed(3));
 }
 
-/**
- * Hệ số chu kỳ theo ngày trong tuần
- */
 function getWeekendMultiplier(date = new Date()) {
-  const day = date.getDay(); // 0: CN, 5: T6, 6: T7
-  if (day === 0 || day === 6) return 1.35;
-  if (day === 5) return 1.2;
+  const day = date.getDay();
+  if (day === 0 || day === 6) return 1.3;
+  if (day === 5) return 1.15;
   return 1.0;
 }
 
 /**
- * Tính tốc độ tiêu thụ theo Thuật toán Trung bình Trượt Có Trọng Số (WMA) + Xu hướng (Trend)
- * Cửa sổ: 7 ngày gần nhất (50%), 8-15 ngày (30%), 16-30 ngày (20%)
+ * Thuật toán Trung bình Trượt Có Trọng Số (WMA) + Xu hướng (Trend) trên 30 ngày
  */
 async function getProductWeightedVelocityMap(prismaInstance = prisma) {
   const now = new Date();
@@ -102,9 +133,7 @@ async function getProductWeightedVelocityMap(prismaInstance = prisma) {
     select: {
       product_id: true,
       quantity: true,
-      export_receipt: {
-        select: { export_date: true },
-      },
+      export_receipt: { select: { export_date: true } },
     },
   });
 
@@ -133,10 +162,8 @@ async function getProductWeightedVelocityMap(prismaInstance = prisma) {
     const avg16_30 = b.sum16_30 / 15;
     const avgPrev23 = (b.sum8_15 + b.sum16_30) / 23;
 
-    // WMA: ưu tiên dữ liệu 7 ngày gần nhất
     const wmaRaw = 0.5 * avg7 + 0.3 * avg8_15 + 0.2 * avg16_30;
 
-    // Hệ số xu hướng tăng/giảm (Trend ratio), chặn trong [0.85, 1.35] để tránh nhiễu đột biến
     let trendFactor = 1.0;
     if (avgPrev23 > 0) {
       trendFactor = Math.min(1.35, Math.max(0.85, avg7 / avgPrev23));
@@ -162,19 +189,236 @@ async function getProductWeightedVelocityMap(prismaInstance = prisma) {
 }
 
 /**
- * Tính ExpiryRiskIndex cho một lô hàng dựa trên tốc độ tiêu thụ thực tế (WMA)
- * Sửa lỗi logic: Nếu sản phẩm có 0 lượt bán trong 30 ngày -> tốc độ bán rất thấp (0.1/ngày) => CRITICAL!
+ * Lấy tỷ lệ chất lượng kiểm hàng (QC Acceptance Rate) của từng Nhà cung cấp
  */
-function computeExpiryRiskIndex(lot, dailyVelocity, hasSalesHistory = true) {
+async function getSupplierQualityMap(prismaInstance = prisma) {
+  const details = await prismaInstance.importDetail.findMany({
+    where: {
+      received_quantity: { gt: 0 },
+      import_receipt: { status: 'COMPLETED' },
+    },
+    select: {
+      received_quantity: true,
+      accepted_quantity: true,
+      import_receipt: { select: { supplier_id: true } },
+    },
+  });
+
+  const supMap = new Map();
+  for (const d of details) {
+    const supId = d.import_receipt?.supplier_id;
+    if (!supId) continue;
+    if (!supMap.has(supId)) {
+      supMap.set(supId, { received: 0, accepted: 0 });
+    }
+    const cur = supMap.get(supId);
+    cur.received += Number(d.received_quantity || 0);
+    cur.accepted += Number(d.accepted_quantity ?? d.received_quantity ?? 0);
+  }
+
+  const rateMap = new Map();
+  for (const [supId, stat] of supMap.entries()) {
+    const rate = stat.received > 0 ? Math.min(1, stat.accepted / stat.received) : 0.95;
+    rateMap.set(supId, Number(rate.toFixed(3)));
+  }
+  return rateMap;
+}
+
+/**
+ * AI Khuyến nghị & Xếp hạng Nhà cung cấp Đa tiêu chí (Multi-Criteria Supplier Recommender)
+ * Trọng số ngày thường: Giá (42%), Tốc độ giao (25%), Chất lượng QC (20%), Cự ly (13%)
+ * Trọng số mùa mưa / gấp: Giá (25%), Tốc độ giao (40%), Chất lượng QC (20%), Cự ly (15%)
+ */
+function rankSuppliersForProduct(candidateLinks = [], qualityMap = new Map(), scenarioCfg = SCENARIO_FACTORS.NORMAL, isUrgent = false) {
+  if (!candidateLinks.length) return [];
+
+  const prioritizeSpeed = scenarioCfg.key === 'RAINY_SEASON' || scenarioCfg.key === 'WEEKEND_PEAK' || isUrgent;
+  const weights = prioritizeSpeed
+    ? { price: 0.25, speed: 0.40, quality: 0.20, distance: 0.15 }
+    : { price: 0.42, speed: 0.25, quality: 0.20, distance: 0.13 };
+
+  const prices = candidateLinks.map((l) => Number(l.contract_price || 0)).filter((v) => v > 0);
+  const minPrice = prices.length ? Math.min(...prices) : 1;
+
+  const scored = candidateLinks.map((link) => {
+    const sup = link.supplier || {};
+    const price = Number(link.contract_price || 0);
+    const distKm = Number(sup.distance_km || 20);
+    const baseLead = Number(link.lead_time_days || 2);
+    const distMul = getDistanceMultiplier(distKm);
+    const effectiveLead = Number((baseLead * scenarioCfg.weatherMultiplier * distMul).toFixed(2));
+    const qcRate = qualityMap.get(sup.id) ?? 0.95;
+
+    const priceScore = price > 0 ? Math.min(100, (minPrice / price) * 100) : 70;
+    const speedScore = Math.max(25, Math.min(100, 115 - effectiveLead * 22));
+    const qualityScore = qcRate * 100;
+    const distanceScore = Math.max(35, Math.min(100, 105 - distKm * 1.4));
+
+    const totalScore = Number(
+      (
+        priceScore * weights.price +
+        speedScore * weights.speed +
+        qualityScore * weights.quality +
+        distanceScore * weights.distance
+      ).toFixed(1)
+    );
+
+    let reasonTag = 'Cân bằng tốt';
+    if (prioritizeSpeed && effectiveLead <= 1.5) {
+      reasonTag = 'Ưu tiên giao nhanh nội thành';
+    } else if (price <= minPrice * 1.02) {
+      reasonTag = 'Giá hợp đồng tốt nhất';
+    } else if (qcRate >= 0.98) {
+      reasonTag = 'Chất lượng QC cao nhất';
+    }
+
+    return {
+      supplier_id: sup.id,
+      supplier_name: sup.name,
+      supplier_phone: sup.phone || '',
+      contract_price: price,
+      base_lead_time: baseLead,
+      effective_lead_time: effectiveLead,
+      distance_km: distKm,
+      qc_rate_pct: Number((qcRate * 100).toFixed(1)),
+      total_score: totalScore,
+      breakdown: {
+        price_score: Number(priceScore.toFixed(1)),
+        speed_score: Number(speedScore.toFixed(1)),
+        quality_score: Number(qualityScore.toFixed(1)),
+        distance_score: Number(distanceScore.toFixed(1)),
+      },
+      reason_tag: reasonTag,
+    };
+  });
+
+  scored.sort((a, b) => b.total_score - a.total_score);
+  return scored.map((item, idx) => ({ rank: idx + 1, ...item }));
+}
+
+/**
+ * AI Khuyến nghị Combo / Sản phẩm thường xuất kèm (Market Basket Association Rules)
+ * Tính Support, Confidence, Lift từ lịch sử đơn xuất kho thực tế
+ */
+async function getComboRecommendations({ productIds = [], limit = 4, prismaInstance = prisma } = {}) {
+  const targetIds = productIds.map(Number).filter((n) => !Number.isNaN(n) && n > 0);
+  if (targetIds.length === 0) return [];
+
+  const exportRows = await prismaInstance.exportDetail.findMany({
+    where: {
+      export_receipt: {
+        status: 'COMPLETED',
+        reason: 'SELL',
+      },
+    },
+    select: {
+      receipt_id: true,
+      product_id: true,
+    },
+  });
+
+  // Gom nhóm sản phẩm theo từng phiếu xuất (baskets)
+  const baskets = new Map();
+  for (const row of exportRows) {
+    if (!baskets.has(row.receipt_id)) {
+      baskets.set(row.receipt_id, new Set());
+    }
+    baskets.get(row.receipt_id).add(row.product_id);
+  }
+
+  const totalBaskets = baskets.size;
+  if (totalBaskets === 0) return [];
+
+  const targetCountMap = new Map(); // số giỏ chứa ít nhất 1 targetId
+  const itemFreq = new Map();
+  const coCount = new Map();
+  const targetSet = new Set(targetIds);
+
+  let anchorBasketCount = 0;
+  for (const prodSet of baskets.values()) {
+    for (const pId of prodSet) {
+      itemFreq.set(pId, (itemFreq.get(pId) || 0) + 1);
+    }
+
+    const hasAnchor = targetIds.some((tid) => prodSet.has(tid));
+    if (hasAnchor) {
+      anchorBasketCount += 1;
+      for (const pId of prodSet) {
+        if (!targetSet.has(pId)) {
+          coCount.set(pId, (coCount.get(pId) || 0) + 1);
+        }
+      }
+      for (const tid of targetIds) {
+        if (prodSet.has(tid)) targetCountMap.set(tid, (targetCountMap.get(tid) || 0) + 1);
+      }
+    }
+  }
+
+  if (anchorBasketCount === 0 || coCount.size === 0) return [];
+
+  const candidateIds = Array.from(coCount.keys());
+  const candidateProducts = await prismaInstance.product.findMany({
+    where: { id: { in: candidateIds }, is_active: true },
+    select: { id: true, product_code: true, name: true, unit: true, category: true, unit_price: true },
+  });
+
+  let stockMap = new Map();
+  try {
+    const stockRows = await prismaInstance.$queryRaw`
+      SELECT product_id::int, current_stock::int FROM "v_stock_balance" WHERE product_id = ANY(${candidateIds}::int[])
+    `;
+    stockMap = new Map(stockRows.map((r) => [Number(r.product_id), Number(r.current_stock)]));
+  } catch {
+    // fallback
+  }
+
+  const recommendations = candidateProducts.map((p) => {
+    const pairCount = coCount.get(p.id) || 0;
+    const confidence = pairCount / anchorBasketCount; // P(B | A)
+    const supportB = (itemFreq.get(p.id) || 1) / totalBaskets;
+    const lift = confidence / supportB;
+    const stock = stockMap.get(p.id) ?? 0;
+
+    return {
+      product_id: p.id,
+      product_code: p.product_code,
+      product_name: p.name,
+      unit: p.unit || 'sp',
+      category: p.category,
+      unit_price: Number(p.unit_price || 0),
+      current_stock: stock,
+      co_occurrence_count: pairCount,
+      anchor_orders_count: anchorBasketCount,
+      confidence_pct: Number((confidence * 100).toFixed(1)),
+      support_pct: Number(((pairCount / totalBaskets) * 100).toFixed(1)),
+      lift: Number(lift.toFixed(2)),
+      reason: `Xuất kèm cùng đơn ${Number((confidence * 100).toFixed(0))}% (${pairCount}/${anchorBasketCount} đơn) • Lift ${lift.toFixed(2)}x`,
+    };
+  });
+
+  return recommendations
+    .filter((r) => r.current_stock > 0)
+    .sort((a, b) => b.confidence_pct - a.confidence_pct || b.lift - a.lift)
+    .slice(0, limit);
+}
+
+/**
+ * Tính ExpiryRiskIndex cho một lô hàng
+ */
+function computeExpiryRiskIndex(lot, dailyVelocity, hasSalesHistory = true, scenarioKey = 'NORMAL') {
   const daysLeft = Number(lot.days_until_expiry) || 0;
   const qty = Number(lot.available_lot_stock ?? lot.available_qty ?? lot.current_lot_stock ?? 0);
 
-  // Nếu không có lịch sử bán trong 30 ngày, xem như hàng ế (D = 0.1/ngày) thay vì giả định bán hết kịp
   const D = hasSalesHistory && dailyVelocity > 0 ? Number(dailyVelocity) : 0.1;
   const daysNeeded = qty / D;
 
+  const seasonal = getSeasonalProductRole(lot);
+  const humidityPenalty =
+    scenarioKey === 'RAINY_SEASON' && seasonal.role === 'HUMIDITY_SENSITIVE' ? 0.15 : 0;
+
   const ratio = daysLeft > 0 ? daysNeeded / daysLeft : 10;
-  const rawScore = daysLeft <= 0 ? 1.0 : Math.min(1, Math.max(0, (ratio - 0.5) / 2.5));
+  const baseScore = daysLeft <= 0 ? 1.0 : Math.min(1, Math.max(0, (ratio - 0.5) / 2.5));
+  const rawScore = Math.min(1, baseScore + humidityPenalty);
 
   let risk_level, risk_color;
   if (rawScore >= 0.8 || daysLeft <= 0) {
@@ -199,14 +443,15 @@ function computeExpiryRiskIndex(lot, dailyVelocity, hasSalesHistory = true) {
     expiry_risk_score: parseFloat(rawScore.toFixed(3)),
     risk_level,
     risk_color,
+    seasonal_role: seasonal.role,
+    seasonal_badge: seasonal.badge,
     will_expire_before_sold: daysNeeded > daysLeft,
-    xai_formula: `DaysNeeded = ${qty} / ${D.toFixed(2)} = ${daysNeeded.toFixed(1)} ngày | DaysLeft = ${daysLeft} ngày | Ratio = ${ratio.toFixed(2)} ➔ RiskScore = ${rawScore.toFixed(3)} (${risk_level})`,
+    xai_formula: `DaysNeeded = ${qty} / ${D.toFixed(2)} = ${daysNeeded.toFixed(1)} ngày | DaysLeft = ${daysLeft} ngày | Ratio = ${ratio.toFixed(2)}${humidityPenalty > 0 ? ' + 0.15 (Nhạy ẩm mùa mưa)' : ''} ➔ Score = ${rawScore.toFixed(3)} (${risk_level})`,
   };
 }
 
 /**
- * Tính toán Điểm đặt hàng lại động (ROP_dynamic) và Days To Stockout (DTS)
- * Kèm XAI Trace (Input -> Thuật toán -> Output) cho từng sản phẩm
+ * Tính toán Điểm đặt hàng lại động (ROP_dynamic), Days To Stockout (DTS) & Top NCC khuyến nghị
  */
 async function calculateDynamicInventoryRisk({
   scenario = 'NORMAL',
@@ -225,7 +470,6 @@ async function calculateDynamicInventoryRisk({
   const weekendMultiplier =
     customWeekendFactor !== null ? Number(customWeekendFactor) : baseWeekend;
 
-  // 1. Tồn kho hiện tại
   let stockBalances = [];
   try {
     stockBalances = await prismaInstance.$queryRaw`
@@ -245,25 +489,25 @@ async function calculateDynamicInventoryRisk({
     });
   }
 
-  // 2. Tốc độ tiêu thụ WMA + Trend
-  const velocityMap = await getProductWeightedVelocityMap(prismaInstance);
-
-  // 3. Thông tin NCC ưu tiên (giá hợp đồng tốt nhất & active)
-  const supplierPrices = await prismaInstance.supplierProductPrice.findMany({
-    where: { supplier: { is_active: true } },
-    include: { supplier: true },
-    orderBy: { contract_price: 'asc' },
-  });
-
-  const defaultSupplier = await prismaInstance.supplier.findFirst({
-    where: { is_active: true },
-    orderBy: { id: 'asc' },
-  });
+  const [velocityMap, qualityMap, supplierPrices, defaultSupplier] = await Promise.all([
+    getProductWeightedVelocityMap(prismaInstance),
+    getSupplierQualityMap(prismaInstance),
+    prismaInstance.supplierProductPrice.findMany({
+      where: { supplier: { is_active: true } },
+      include: { supplier: true },
+      orderBy: { contract_price: 'asc' },
+    }),
+    prismaInstance.supplier.findFirst({
+      where: { is_active: true },
+      orderBy: { id: 'asc' },
+    }),
+  ]);
 
   const analyzedProducts = stockBalances.map((row) => {
     const productId = Number(row.product_id || row.id);
     const currentStock = Math.max(0, Number(row.current_stock || 0));
     const minStock = Math.max(1, Number(row.min_stock || 10));
+    const seasonal = getSeasonalProductRole(row);
 
     const velStats = velocityMap.get(productId);
     const hasHistory = Boolean(velStats && velStats.wmaVelocity > 0);
@@ -271,40 +515,40 @@ async function calculateDynamicInventoryRisk({
       ? velStats.wmaVelocity
       : Number(Math.max(0.5, minStock / 15).toFixed(2));
 
-    // Nhóm nhạy cảm với cuối tuần / lễ hội / thời tiết
-    const isSeasonalSensitive =
-      row.category === 'Thực phẩm tươi sống' ||
-      row.category === 'Đồ uống và bánh kẹo' ||
-      row.category === 'Thực phẩm khô và Nhu yếu phẩm';
-
-    const rawDemandBoost = Math.max(weekendMultiplier, scenarioCfg.demandMultiplier);
-    const effectiveDemandFactor = isSeasonalSensitive
-      ? rawDemandBoost
-      : Number((1 + (rawDemandBoost - 1) * 0.4).toFixed(2));
+    // Điều chỉnh nhu cầu nhẹ nhàng theo mùa vụ
+    let effectiveDemandFactor = 1.0;
+    if (scenarioCfg.key === 'RAINY_SEASON') {
+      effectiveDemandFactor = seasonal.rainyDemandFactor;
+    } else if (scenarioCfg.key === 'WEEKEND_PEAK' || weekendMultiplier > 1.0) {
+      const isWeekendHot = row.category === 'Thực phẩm tươi sống' || row.category === 'Đồ uống và bánh kẹo';
+      effectiveDemandFactor = isWeekendHot ? Math.max(weekendMultiplier, scenarioCfg.demandMultiplier) : 1.05;
+    }
 
     const dailyDemandAdj = Number((baseVelocity * effectiveDemandFactor).toFixed(2));
 
-    // Nhà cung cấp & Lead Time
-    const supplierPrice = supplierPrices.find((sp) => sp.product_id === productId);
-    const supplier = supplierPrice?.supplier || defaultSupplier;
-    const baseLeadTime = supplierPrice?.lead_time_days || 2;
-    const distanceKm = supplier?.distance_km ? Number(supplier.distance_km) : 25;
-    const distanceMultiplier = getDistanceMultiplier(distanceKm);
+    // Xếp hạng đa tiêu chí các NCC của sản phẩm này
+    const candidateLinks = supplierPrices.filter((sp) => sp.product_id === productId);
+    const provisionalStockout = dailyDemandAdj > 0 ? currentStock / dailyDemandAdj : 999;
+    const isUrgentNeed = currentStock === 0 || provisionalStockout <= 2.5;
+    const rankedSuppliers = rankSuppliersForProduct(candidateLinks, qualityMap, scenarioCfg, isUrgentNeed);
 
-    // LeadTime_adj = LeadTime_base * K_weather * f(Distance)
-    const effectiveLeadTime = Number(
-      (baseLeadTime * weatherMultiplier * distanceMultiplier).toFixed(2)
-    );
+    const bestSup = rankedSuppliers[0] || {
+      supplier_id: defaultSupplier?.id || null,
+      supplier_name: defaultSupplier?.name || 'Chưa liên kết',
+      supplier_phone: defaultSupplier?.phone || '',
+      contract_price: 50000,
+      base_lead_time: 2,
+      effective_lead_time: 2,
+      distance_km: Number(defaultSupplier?.distance_km || 20),
+      total_score: 75,
+      reason_tag: 'NCC mặc định',
+    };
 
-    // SS_dynamic = min_stock * 0.4 * K_safety * sqrt(f(Distance))
-    const dynamicSafetyStock = Math.ceil(
-      minStock * 0.4 * scenarioCfg.safetyMultiplier * Math.sqrt(distanceMultiplier)
-    );
+    const distanceMultiplier = getDistanceMultiplier(bestSup.distance_km);
+    const safetyFactor = scenarioCfg.key === 'RAINY_SEASON' ? seasonal.rainySafetyFactor : scenarioCfg.safetyMultiplier;
+    const dynamicSafetyStock = Math.ceil(minStock * 0.4 * safetyFactor);
 
-    // ROP_dynamic = (D_adj * LeadTime_adj) + SS_dynamic
-    const dynamicROP = Math.ceil(dailyDemandAdj * effectiveLeadTime + dynamicSafetyStock);
-
-    // Days To Stockout (DTS)
+    const dynamicROP = Math.ceil(dailyDemandAdj * bestSup.effective_lead_time + dynamicSafetyStock);
     const daysToStockout =
       dailyDemandAdj > 0 ? Number((currentStock / dailyDemandAdj).toFixed(1)) : 999;
 
@@ -316,9 +560,11 @@ async function calculateDynamicInventoryRisk({
     else if (isRisk48h) riskLevel = 'CRITICAL';
     else if (isBelowROP) riskLevel = 'WARNING';
 
+    // Nếu hàng nhạy ẩm mùa mưa, gợi ý nhập vừa đủ chu kỳ ngắn (5 ngày) thay vì tích trữ 10 ngày
+    const targetDaysCover = scenarioCfg.key === 'RAINY_SEASON' && seasonal.role === 'HUMIDITY_SENSITIVE' ? 5 : 10;
     const suggestedQty = Math.max(
       0,
-      dynamicROP - currentStock + Math.ceil(dailyDemandAdj * 7)
+      dynamicROP - currentStock + Math.ceil(dailyDemandAdj * targetDaysCover)
     );
 
     return {
@@ -333,13 +579,17 @@ async function calculateDynamicInventoryRisk({
       velocity_method: hasHistory ? 'WMA+Trend (30d)' : 'Fallback (min_stock/15)',
       wma_stats: velStats || null,
       daily_demand_adj: dailyDemandAdj,
-      base_lead_time: baseLeadTime,
-      effective_lead_time: effectiveLeadTime,
-      distance_km: distanceKm,
-      supplier_id: supplier?.id || null,
-      supplier_name: supplier?.name || 'Chưa liên kết',
-      supplier_phone: supplier?.phone || '',
-      contract_price: supplierPrice ? Number(supplierPrice.contract_price) : 50000,
+      seasonal_role: seasonal.role,
+      seasonal_badge: seasonal.badge,
+      seasonal_advice: seasonal.rainyAdvice,
+      base_lead_time: bestSup.base_lead_time,
+      effective_lead_time: bestSup.effective_lead_time,
+      distance_km: bestSup.distance_km,
+      supplier_id: bestSup.supplier_id,
+      supplier_name: bestSup.supplier_name,
+      supplier_phone: bestSup.supplier_phone,
+      contract_price: bestSup.contract_price,
+      recommended_suppliers: rankedSuppliers.slice(0, 3),
       dynamic_safety_stock: dynamicSafetyStock,
       dynamic_rop: dynamicROP,
       suggested_qty: suggestedQty,
@@ -359,18 +609,18 @@ async function calculateDynamicInventoryRisk({
         inputs: {
           current_stock: currentStock,
           min_stock: minStock,
-          base_lead_time: baseLeadTime,
-          distance_km: distanceKm,
+          base_lead_time: bestSup.base_lead_time,
+          distance_km: bestSup.distance_km,
           export_30d_total: velStats?.totalQty30 || 0,
         },
         steps: [
           hasHistory
-            ? `WMA(30d) = 0.5×${velStats.avg7} (7d) + 0.3×${velStats.avg8_15} (8-15d) + 0.2×${velStats.avg16_30} (16-30d) × Trend(${velStats.trendFactor}) = ${baseVelocity}/ngày`
+            ? `WMA(30d) = (0.5×${velStats.avg7} + 0.3×${velStats.avg8_15} + 0.2×${velStats.avg16_30}) × Trend(${velStats.trendFactor}) = ${baseVelocity}/ngày`
             : `Chưa có lịch sử xuất 30d ➔ Tốc độ ước lượng = ${baseVelocity}/ngày`,
-          `D_adj = ${baseVelocity} × K_nhu_cầu(${effectiveDemandFactor.toFixed(2)}) = ${dailyDemandAdj}/ngày`,
-          `LeadTime_adj = ${baseLeadTime} ngày × K_thời_tiết(${weatherMultiplier}) × f(Khoảng_cách=${distanceMultiplier}) = ${effectiveLeadTime} ngày`,
-          `SS_động = ⌈${minStock} × 0.4 × ${scenarioCfg.safetyMultiplier} × √${distanceMultiplier}⌉ = ${dynamicSafetyStock}`,
-          `ROP_động = ⌈(${dailyDemandAdj} × ${effectiveLeadTime}) + ${dynamicSafetyStock}⌉ = ${dynamicROP} ${row.unit || 'sp'}`,
+          `D_adj = ${baseVelocity} × K_mùa_vụ(${effectiveDemandFactor.toFixed(2)}) [${seasonal.badge}] = ${dailyDemandAdj}/ngày`,
+          `NCC Khuyến nghị #1: ${bestSup.supplier_name} (Điểm ${bestSup.total_score}/100 - ${bestSup.reason_tag})`,
+          `SS_động = ⌈${minStock} × 0.4 × ${safetyFactor}⌉ = ${dynamicSafetyStock}`,
+          `ROP_động = ⌈(${dailyDemandAdj} × ${bestSup.effective_lead_time}) + ${dynamicSafetyStock}⌉ = ${dynamicROP} ${row.unit || 'sp'}`,
         ],
         output_summary: `Tồn ${currentStock} vs ROP ${dynamicROP} ➔ Cạn sau ${daysToStockout} ngày (${riskLevel})`,
       },
@@ -394,8 +644,7 @@ async function calculateDynamicInventoryRisk({
 }
 
 /**
- * Tạo dữ liệu đường dự báo chu kỳ cạn kho (Runout Trajectory) 14 ngày tới
- * Sửa lỗi: Không nhân trùng lặp hệ số cuối tuần
+ * Tạo dữ liệu đường dự báo chu kỳ cạn kho 14 ngày tới
  */
 async function generateRunoutForecast({
   productId = null,
@@ -424,7 +673,6 @@ async function generateRunoutForecast({
 
   const now = new Date();
   const forecastDays = Math.max(7, Math.min(30, Number(days) || 14));
-  const scenarioCfg = riskAnalysis.context.scenario;
 
   const timeline = [];
   for (let i = 0; i <= forecastDays; i++) {
@@ -454,8 +702,9 @@ async function generateRunoutForecast({
         safety_stock: prod.dynamic_safety_stock,
       });
 
-      // Tính tiêu thụ cho ngày i dựa trên base_velocity (không nhân trùng!)
-      const dayFactor = Math.max(point.day_weekend_factor, scenarioCfg.demandMultiplier);
+      const dayFactor = point.is_weekend
+        ? Math.max(point.day_weekend_factor, prod.factors.weekend_factor)
+        : prod.factors.weekend_factor;
       const dailyDrop = Number((prod.base_velocity * dayFactor).toFixed(2));
       runningStock = Math.max(0, runningStock - dailyDrop);
     }
@@ -486,7 +735,6 @@ async function generateRunoutForecast({
 
 /**
  * Đánh giá chất lượng mô hình dự báo (Backtesting: Train 23 ngày trước -> Test 7 ngày cuối)
- * Tính các độ đo chuẩn mực môn Hệ thống thông minh: MAE, RMSE, MAPE (%)
  */
 async function evaluateForecastModel(prismaInstance = prisma) {
   const now = new Date();
@@ -518,9 +766,9 @@ async function evaluateForecastModel(prismaInstance = prisma) {
         product_code: d.product?.product_code || `SP-${pId}`,
         product_name: d.product?.name || `Sản phẩm #${pId}`,
         unit: d.product?.unit || 'sp',
-        train_recent_7d: 0, // ngày 8..14 trước (làm gần nhất của tập train)
-        train_older_16d: 0, // ngày 15..30 trước
-        test_last_7d: 0,    // ngày 0..6 gần nhất (tập Test thực tế)
+        train_recent_7d: 0,
+        train_older_16d: 0,
+        test_last_7d: 0,
       });
     }
     const row = statsMap.get(pId);
@@ -537,7 +785,6 @@ async function evaluateForecastModel(prismaInstance = prisma) {
     const trainTotal = row.train_recent_7d + row.train_older_16d;
     if (trainTotal === 0 && row.test_last_7d === 0) continue;
 
-    // Dự báo tốc độ/ngày từ tập Train (23 ngày trước)
     const trainAvgRecent = row.train_recent_7d / 8;
     const trainAvgOlder = row.train_older_16d / 15;
     const predictedDaily = Number((0.6 * trainAvgRecent + 0.4 * trainAvgOlder).toFixed(2));
@@ -595,13 +842,93 @@ async function evaluateForecastModel(prismaInstance = prisma) {
   };
 }
 
+/**
+ * Ghi nhận & Thống kê Phản hồi Thủ kho đối với Khuyến nghị AI (Feedback Loop)
+ */
+async function recordAiFeedback({
+  feature_type,
+  product_id = null,
+  supplier_id = null,
+  scenario = 'NORMAL',
+  user_action,
+  recommended_value = null,
+  final_value = null,
+  note = null,
+  user_id = null,
+  prismaInstance = prisma,
+}) {
+  return prismaInstance.aiFeedbackLog.create({
+    data: {
+      feature_type: String(feature_type || 'GENERAL'),
+      product_id: product_id ? Number(product_id) : null,
+      supplier_id: supplier_id ? Number(supplier_id) : null,
+      scenario: String(scenario || 'NORMAL'),
+      user_action: String(user_action || 'ACCEPTED'),
+      recommended_value: recommended_value !== null ? String(recommended_value) : null,
+      final_value: final_value !== null ? String(final_value) : null,
+      note: note ? String(note) : null,
+      user_id: user_id ? Number(user_id) : null,
+    },
+  });
+}
+
+async function getAiFeedbackStats(prismaInstance = prisma) {
+  try {
+    const logs = await prismaInstance.aiFeedbackLog.findMany({
+      orderBy: { created_at: 'desc' },
+      take: 100,
+    });
+    const total = logs.length;
+    if (total === 0) {
+      return {
+        total_interactions: 0,
+        accepted_count: 0,
+        modified_count: 0,
+        rejected_count: 0,
+        acceptance_rate_pct: 0,
+        recent_logs: [],
+      };
+    }
+
+    const accepted = logs.filter((l) => l.user_action === 'ACCEPTED').length;
+    const modified = logs.filter((l) => l.user_action === 'MODIFIED').length;
+    const rejected = logs.filter((l) => l.user_action === 'REJECTED').length;
+    const acceptanceRate = Number((((accepted + modified * 0.5) / total) * 100).toFixed(1));
+
+    return {
+      total_interactions: total,
+      accepted_count: accepted,
+      modified_count: modified,
+      rejected_count: rejected,
+      acceptance_rate_pct: acceptanceRate,
+      recent_logs: logs.slice(0, 6),
+    };
+  } catch (err) {
+    console.warn('getAiFeedbackStats warning:', err.message);
+    return {
+      total_interactions: 0,
+      accepted_count: 0,
+      modified_count: 0,
+      rejected_count: 0,
+      acceptance_rate_pct: 0,
+      recent_logs: [],
+    };
+  }
+}
+
 module.exports = {
   SCENARIO_FACTORS,
   WEATHER_FACTORS,
   resolveScenarioConfig,
+  getSeasonalProductRole,
   getProductWeightedVelocityMap,
+  getSupplierQualityMap,
+  rankSuppliersForProduct,
+  getComboRecommendations,
   computeExpiryRiskIndex,
   calculateDynamicInventoryRisk,
   generateRunoutForecast,
   evaluateForecastModel,
+  recordAiFeedback,
+  getAiFeedbackStats,
 };

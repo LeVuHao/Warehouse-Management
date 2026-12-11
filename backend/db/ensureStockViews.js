@@ -104,6 +104,22 @@ async function ensureStockViews(prisma = new PrismaClient()) {
       pending.pending_qty
     ORDER BY id_lot.expiry_date ASC NULLS LAST, ir.import_date ASC;
   `);
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS ai_feedback_logs (
+      id SERIAL PRIMARY KEY,
+      feature_type VARCHAR(60) NOT NULL,
+      product_id INTEGER,
+      supplier_id INTEGER,
+      scenario VARCHAR(40) NOT NULL DEFAULT 'NORMAL',
+      user_action VARCHAR(30) NOT NULL,
+      recommended_value TEXT,
+      final_value TEXT,
+      note TEXT,
+      user_id INTEGER,
+      created_at TIMESTAMP(6) NOT NULL DEFAULT NOW()
+    );
+  `);
 }
 
 module.exports = ensureStockViews;

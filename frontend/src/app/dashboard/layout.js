@@ -140,23 +140,25 @@ export default function DashboardLayout({ children }) {
 
   const menuItems = [
     { name: 'Tổng quan', href: '/dashboard', icon: LayoutDashboard },
+    { name: 'Tồn kho & Sức khỏe AI', href: '/dashboard/inventory', icon: Warehouse },
     { name: 'Sản phẩm', href: '/dashboard/products', icon: Package },
     { name: 'Nhà cung cấp', href: '/dashboard/suppliers', icon: Truck },
     { name: 'Phiếu nhập', href: '/dashboard/imports', icon: ArrowDownToLine },
     { name: 'Phiếu xuất', href: '/dashboard/exports', icon: ArrowUpFromLine },
-    { name: 'Tồn kho', href: '/dashboard/inventory', icon: Warehouse },
   ];
 
   if (user?.role === 'admin') {
-    menuItems.splice(3, 0, {
+    menuItems.splice(
+      1,
+      0,
+      { name: 'AI Khuyến nghị Nhập & NCC', href: '/dashboard/replenishments', icon: Lightbulb },
+      { name: 'AI Giám sát Hạn dùng', href: '/dashboard/alerts', icon: Bell },
+    );
+    menuItems.splice(6, 0, {
       name: 'Người dùng',
       href: '/dashboard/users',
       icon: UserCheck,
     });
-    menuItems.push(
-      { name: 'Cảnh báo', href: '/dashboard/alerts', icon: Bell },
-      { name: 'Đề xuất bổ sung hàng', href: '/dashboard/replenishments', icon: Lightbulb },
-    );
   }
 
   const renderSidebar = (mobile = false) => (

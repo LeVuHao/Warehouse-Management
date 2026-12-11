@@ -4,6 +4,7 @@ const {
   resolveScenarioConfig,
   calculateDynamicInventoryRisk,
   evaluateForecastModel,
+  getAiFeedbackStats,
 } = require('./inventoryForecastService');
 
 const prisma = new PrismaClient();
@@ -212,60 +213,53 @@ function getSupplyChainExternalContext(scenario = 'NORMAL') {
   const cfg = resolveScenarioConfig(scenario);
   const now = new Date();
   const dayOfWeek = now.getDay();
-  const isStormScenario = cfg.key === 'STORM_CENTRAL';
-  const isRainScenario = cfg.key === 'RAIN_FLOOD';
-  const isWeatherBad = isStormScenario || isRainScenario;
+  const isRainySeason = cfg.key === 'RAINY_SEASON';
   const isWeekendScenario = cfg.key === 'WEEKEND_PEAK';
 
   const dayNames = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
   const dayName = dayNames[dayOfWeek];
 
   let weatherBriefing =
-    'Thời tiết khu vực Nam Bộ và các hành lang vận chuyển chính hiện tại thuận lợi, không có cảnh báo triều cường hay mưa dông lớn. Tuyến vận tải hoạt động đúng tiến độ.';
+    'Thời tiết ổn định, điều kiện bảo quản kho khô ráo và các hành lang vận chuyển từ NCC hoạt động đúng lịch trình.';
 
-  if (isStormScenario) {
+  if (isRainySeason) {
     weatherBriefing =
-      'Cảnh báo thời tiết xấu: Khu vực Nam Bộ & Miền Tây đang có mưa dông diện rộng kết hợp triều cường ngập úng nhiều tuyến đường; tuyến đèo Đà Lạt - Lâm Đồng tiềm ẩn nguy cơ sạt lở. Lead time giao hàng dự kiến trễ 2–3 ngày, cần ưu tiên nhập dự phòng.';
-  } else if (isRainScenario) {
-    weatherBriefing =
-      'Cảnh báo mưa lớn cục bộ: Một số tuyến nội đô TP.HCM và cửa ngõ QL1A xuất hiện ngập úng giờ cao điểm, có thể làm chậm giao hàng từ 0.5–1 ngày. Khuyến nghị nâng tồn an toàn nhẹ x1.25.';
+      'Đang trong giai đoạn Mùa mưa & Độ ẩm cao: Khuyến nghị nhập dự phòng nhẹ (+20%) cho nhóm đồ khô tích trữ (mì gói, gạo, gia vị, đồ hộp), đồng thời đẩy bán hoặc giảm giá nhẹ 10–15% nhóm bánh quy, đường và thực phẩm tươi nhạy ẩm.';
   } else if (isWeekendScenario) {
     weatherBriefing =
-      'Dự báo cuối tuần thời tiết đẹp, thuận lợi cho hoạt động mua sắm gia đình. Nhu cầu tiêu thụ bia, nước giải khát và thực phẩm tươi sống dự kiến tăng vọt +35% đến +50%.';
+      'Dự báo cuối tuần thời tiết thuận lợi cho mua sắm gia đình. Sức mua bia, nước giải khát và thực phẩm tươi sống dự kiến tăng +35% so với ngày thường.';
   }
 
   const corridors = [
     {
       route: 'Lâm Đồng (Đà Lạt) ➔ TP.HCM',
-      products: 'Rau cải, xà lách, cà chua beef organic',
-      risk_level: isStormScenario
-        ? '🔴 KHẨN CẤP: Chậm 2–3 ngày do sạt lở đèo Bảo Lộc / QL20'
-        : isRainScenario
-        ? '🟡 Chậm 1 ngày do đường đèo trơn trượt'
-        : 'Ổn định (Cảnh báo nhẹ mùa mưa)',
-      reason: isStormScenario
-        ? 'Mưa lớn gây sạt lở đèo Bảo Lộc / QL20. Xe tải phải đi vòng ĐT725 kéo dài Lead Time +3 ngày.'
-        : 'Tuyến đèo Bảo Lộc / QL20 cần theo dõi khi mưa lớn.',
+      products: 'Rau củ quả tươi, cà chua, xà lách (nhạy độ ẩm)',
+      risk_level: isRainySeason
+        ? '🟡 Cần đẩy bán sớm — Độ ẩm cao dễ giảm chất lượng & giao chậm ~0.5 ngày'
+        : '🟢 Ổn định',
+      reason: isRainySeason
+        ? 'Độ ẩm mùa mưa ảnh hưởng trực tiếp tới hạn sử dụng thực phẩm tươi; ưu tiên xuất FEFO & không nhập quá dày.'
+        : 'Tuyến cung ứng Đà Lạt ➔ TP.HCM hoạt động ổn định.',
     },
     {
       route: 'Đồng bằng Sông Cửu Long (Long An, Tiền Giang) ➔ TP.HCM',
-      products: 'Gạo ST25, trái cây, nông sản miền Tây',
-      risk_level: isWeatherBad ? '🟡 Chậm 1–2 ngày (Triều cường / Mưa ngập QL1A)' : 'Ổn định',
-      reason: isWeatherBad
-        ? 'Triều cường dâng cao kết hợp mưa lớn làm ngập cục bộ cửa ngõ phía Tây TP.HCM.'
+      products: 'Gạo ST25, nông sản khô tích trữ',
+      risk_level: isRainySeason ? '🟡 Giao chậm nhẹ ~0.5 ngày (nên nhập dự phòng +20%)' : '🟢 Ổn định',
+      reason: isRainySeason
+        ? 'Nhu cầu tích trữ đồ khô mùa mưa tăng nhẹ, nên bổ sung an toàn trước khi mưa kéo dài.'
         : 'Hành lang vận tải miền Tây thông suốt, giao chuẩn 1–2 ngày.',
     },
     {
-      route: 'Đồng Nai (Biên Hòa) ➔ TP.HCM',
-      products: 'Thịt heo CP, gà CP, sữa Nestlé',
-      risk_level: isStormScenario ? '🟡 Cần chú ý (Ngập cục bộ QL1A)' : 'Ổn định',
-      reason: 'Khoảng cách gần (~31km qua Xa lộ Hà Nội), thời gian giao chuẩn 1–2 ngày.',
+      route: 'Đồng Nai & Bình Dương ➔ TP.HCM',
+      products: 'Thịt heo CP, gà CP, đồ uống, thực phẩm chế biến',
+      risk_level: '🟢 Ổn định (1–2 ngày)',
+      reason: 'Khoảng cách gần (~30–40km), nhà cung cấp đối tác phản ứng nhanh và có phương án dự phòng.',
     },
     {
-      route: 'Nội thành TP.HCM (Tân Bình, Q7, Q1)',
-      products: 'Mì Hảo Hảo (Acecook), Sữa Vinamilk, Masan, PepsiCo',
+      route: 'Nội thành TP.HCM (Tân Bình, Q7, Thủ Đức)',
+      products: 'Mì Hảo Hảo (Acecook), Sữa Vinamilk, Masan, Kinh Đô',
       risk_level: '🟢 Rất nhanh (0.5–1 ngày)',
-      reason: 'Các nhà máy trong bán kính 10km, ưu tiên điều chuyển nội thành để thay thế nguồn cung xa.',
+      reason: 'Các kho/nhà máy trong bán kính 15km, AI ưu tiên chấm điểm cao khi cần bù hàng gấp.',
     },
   ];
 
@@ -274,8 +268,7 @@ function getSupplyChainExternalContext(scenario = 'NORMAL') {
     scenario_title: cfg.label,
     current_time: now.toLocaleString('vi-VN'),
     day_name: dayName,
-    is_storm_scenario: isStormScenario,
-    is_rain_scenario: isRainScenario,
+    is_rainy_season: isRainySeason,
     is_weekend_surge: isWeekendScenario,
     seasonal_factors: cfg.description,
     weather_briefing: weatherBriefing,
@@ -380,14 +373,16 @@ async function processChatMessage({ message, history = [], user = {}, scenario =
     };
   }
 
-  const [overview, expiringLots, externalContext, searchResults, riskAnalysis, backtest] = await Promise.all([
-    getWarehouseOverview(),
-    getExpiringLots(30),
-    Promise.resolve(getSupplyChainExternalContext(scenario)),
-    searchInventory(cleanMsg),
-    calculateDynamicInventoryRisk({ scenario }),
-    evaluateForecastModel(prisma),
-  ]);
+  const [overview, expiringLots, externalContext, searchResults, riskAnalysis, backtest, feedbackStats] =
+    await Promise.all([
+      getWarehouseOverview(),
+      getExpiringLots(30),
+      Promise.resolve(getSupplyChainExternalContext(scenario)),
+      searchInventory(cleanMsg),
+      calculateDynamicInventoryRisk({ scenario }),
+      evaluateForecastModel(prisma),
+      getAiFeedbackStats(prisma),
+    ]);
 
   const actions = await buildValidActions(riskAnalysis, expiringLots, externalContext);
 
@@ -397,28 +392,40 @@ async function processChatMessage({ message, history = [], user = {}, scenario =
       const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash' });
 
       const systemPrompt = `
-Bạn là Trợ lý AI Thủ kho & Chuyên gia Quản trị Chuỗi cung ứng (WMS Logistics Copilot) tại Việt Nam.
-Bạn có quyền truy cập trực tiếp vào dữ liệu thời gian thực của kho hàng và kết quả thuật toán WMA+Trend / Dynamic ROP.
+Bạn là Trợ lý AI Khuyến nghị Thông minh cho Kho hàng Siêu thị (WMS Smart Recommender Copilot) tại Việt Nam.
+Bạn kết hợp dữ liệu thực tế từ PostgreSQL với 4 động cơ AI: (1) Dự báo nhu cầu WMA+Trend & Dynamic ROP, (2) Chấm điểm xếp hạng Nhà cung cấp đa tiêu chí [0..100], (3) Giám sát hạn dùng FEFO & Ghép Combo xả hàng, (4) Thích ứng mùa vụ (đồ khô tích trữ vs hàng nhạy độ ẩm).
 
 --- THÔNG TIN KHO THỜI GIAN THỰC TỪ DATABASE ---
 - Tổng mặt hàng: ${overview.total_products} SP | Nhà cung cấp: ${overview.total_suppliers} NCC
-- Số SP tồn thấp: ${overview.low_stock_count} SP | Top nguy cơ đứt gãy 48h: ${riskAnalysis.top_48h_risk.length} SP
-- Top 48h nguy cơ: ${JSON.stringify(riskAnalysis.top_48h_risk.slice(0, 4).map((p) => ({ name: p.product_name, stock: p.current_stock, rop: p.dynamic_rop, dts: p.days_to_stockout, supplier: p.supplier_name })))}
+- Số SP tồn thấp: ${overview.low_stock_count} SP | Top nguy cơ thiếu hàng 48h: ${riskAnalysis.top_48h_risk.length} SP
+- Top 48h nguy cơ kèm NCC khuyến nghị #1: ${JSON.stringify(
+        riskAnalysis.top_48h_risk.slice(0, 4).map((p) => ({
+          name: p.product_name,
+          stock: p.current_stock,
+          rop: p.dynamic_rop,
+          dts: p.days_to_stockout,
+          seasonal_role: p.seasonal_badge,
+          best_supplier: p.supplier_name,
+          supplier_score: p.recommended_suppliers?.[0]?.total_score || null,
+          supplier_reason: p.recommended_suppliers?.[0]?.reason_tag || null,
+        }))
+      )}
 - Số lô hàng cận hạn (30 ngày): ${expiringLots.length} lô
 - Danh sách lô sắp hết hạn: ${JSON.stringify(expiringLots.slice(0, 5))}
 - Kết quả tra cứu sản phẩm liên quan trong câu hỏi: ${JSON.stringify(searchResults.slice(0, 4))}
-- Đánh giá mô hình dự báo (Backtest 7d): MAE=${backtest.mae}, MAPE=${backtest.mape_pct}%, Độ chính xác=${backtest.accuracy_pct}% (n=${backtest.sample_count})
+- Đánh giá Backtesting (7d): MAE=${backtest.mae}, MAPE=${backtest.mape_pct}%, Độ chính xác=${backtest.accuracy_pct}% (n=${backtest.sample_count})
+- Tỷ lệ chấp nhận khuyến nghị AI (Human Feedback): ${feedbackStats.acceptance_rate_pct}% (${feedbackStats.accepted_count}/${feedbackStats.total_interactions} lượt)
 
---- TRI THỨC BỐI CẢNH NGOẠI CẢNH & THỊ TRƯỜNG VIỆT NAM ---
+--- TRI THỨC BỐI CẢNH MÙA VỤ & NGOẠI CẢNH ---
 - Hôm nay: ${externalContext.day_name} (${externalContext.current_time})
 - Kịch bản đang kích hoạt: ${externalContext.scenario_title} (${externalContext.seasonal_factors})
-- Điểm tin thời tiết & vận tải: ${externalContext.weather_briefing}
-- Tuyến đường vận chuyển: ${JSON.stringify(externalContext.corridors)}
+- Điểm tin thời tiết & bảo quản: ${externalContext.weather_briefing}
+- Tuyến đường cung ứng: ${JSON.stringify(externalContext.corridors)}
 
 Yêu cầu trả lời:
 1. Trả lời trực tiếp, rõ ràng, thân thiện bằng tiếng Việt.
-2. Chỉ dẫn chứng số liệu thật từ context ở trên (tên SP, tồn kho, mã lô batch_code, hạn dùng, tên nhà cung cấp, vị trí kệ). Tuyệt đối không bịa số liệu.
-3. Lồng ghép 1–2 câu nhận định ngắn gọn về thời tiết & tác động vận tải (${externalContext.weather_briefing}).
+2. Chỉ dẫn chứng số liệu thật từ context ở trên (tên SP, tồn kho, mã lô batch_code, hạn dùng, điểm chấm NCC, vị trí kệ). Tuyệt đối không bịa số liệu.
+3. Nếu đang bật Mùa mưa & Độ ẩm cao, hãy tách bạch khuyên nhập dự phòng nhóm đồ khô (+20%) và khuyên đẩy bán/giảm giá nhẹ nhóm bánh kẹo/tươi sống nhạy ẩm; luôn lồng ghép 1–2 câu nhận định ngắn (${externalContext.weather_briefing}).
 4. Trình bày bằng Markdown rõ ràng, dễ đọc.
 `;
 
@@ -461,24 +468,28 @@ Yêu cầu trả lời:
   const lowerMsg = cleanMsg.toLowerCase();
 
   // Nhánh 0: Hỏi về thuật toán AI / đánh giá mô hình / backtest / 48h
-  if (lowerMsg.includes('chính xác') || lowerMsg.includes('backtest') || lowerMsg.includes('sai số') || lowerMsg.includes('thuật toán') || lowerMsg.includes('48h') || lowerMsg.includes('đứt gãy')) {
+  if (lowerMsg.includes('chính xác') || lowerMsg.includes('backtest') || lowerMsg.includes('sai số') || lowerMsg.includes('thuật toán') || lowerMsg.includes('48h') || lowerMsg.includes('đứt gãy') || lowerMsg.includes('nhà cung cấp') || lowerMsg.includes('ncc')) {
     const topRiskLines = riskAnalysis.top_48h_risk.slice(0, 4).map(
-      (p, i) => `${i + 1}. **${p.product_name}** (\`${p.product_code}\`): Tồn **${p.current_stock}** / ROP **${p.dynamic_rop}** — Cạn sau **${p.days_to_stockout} ngày** (NCC: *${p.supplier_name}*, Lead time ${p.effective_lead_time}d)`
+      (p, i) => {
+        const topSup = p.recommended_suppliers?.[0];
+        const supScoreText = topSup ? `Điểm ${topSup.total_score}/100 - ${topSup.reason_tag}` : `Lead time ${p.effective_lead_time}d`;
+        return `${i + 1}. **${p.product_name}** (\`${p.product_code}\`) — *${p.seasonal_badge}*\n   - Tồn **${p.current_stock}** / ROP **${p.dynamic_rop}** — Cạn sau **${p.days_to_stockout} ngày**\n   - NCC Khuyến nghị #1: *${p.supplier_name}* (${supScoreText})`;
+      }
     ).join('\n');
 
     return {
-      reply: `🧠 **Báo cáo Thuật toán & Độ chính xác Mô hình AI [Kịch bản: ${externalContext.scenario_title}]:**\n\n` +
-        `• **Thuật toán tốc độ bán:** Weighted Moving Average (WMA 7d/15d/30d) + Linear Trend Factor.\n` +
-        `• **Đánh giá Backtesting (Train 23 ngày ➔ Test 7 ngày cuối):**\n` +
-        `  - Độ chính xác dự báo: **${backtest.accuracy_pct}%** (trên ${backtest.sample_count} mặt hàng có giao dịch)\n` +
-        `  - Sai số tuyệt đối TB (MAE): **${backtest.mae}** đơn vị/ngày | MAPE: **${backtest.mape_pct}%**\n\n` +
-        `🚨 **Top mặt hàng nguy cơ đứt gãy 48h (${riskAnalysis.top_48h_risk.length} SP):**\n` +
-        (topRiskLines || '✅ Không có mặt hàng nào có nguy cơ đứt gãy trong 48h tới.'),
+      reply: `🧠 **Báo cáo Mô hình AI Khuyến nghị [Kịch bản: ${externalContext.scenario_title}]:**\n\n` +
+        `• **Thuật toán dự báo & Xếp hạng:** WMA (7d/15d/30d) + Trend + Dynamic ROP + Multi-Criteria Supplier Scoring.\n` +
+        `• **Backtesting (Train 23 ngày ➔ Test 7 ngày cuối):**\n` +
+        `  - Độ chính xác: **${backtest.accuracy_pct}%** | MAE: **${backtest.mae}** đv/ngày | MAPE: **${backtest.mape_pct}%**\n` +
+        `• **Tỷ lệ chấp nhận khuyến nghị (Human Feedback):** **${feedbackStats.acceptance_rate_pct}%** (${feedbackStats.accepted_count}/${feedbackStats.total_interactions} lượt)\n\n` +
+        `🚨 **Top mặt hàng cần nhập trong 48h tới (${riskAnalysis.top_48h_risk.length} SP):**\n` +
+        (topRiskLines || '✅ Kho chưa có mặt hàng nào ở mức nguy cơ 48h.'),
       engine_used: 'rule-based-fallback',
       actions,
       scenario: externalContext.scenario,
       weather_briefing: externalContext.weather_briefing,
-      suggestions: ['Báo cáo nhanh tồn kho hôm nay', 'Tư vấn rủi ro chuỗi cung ứng', 'Lô hàng nào sắp hết hạn?'],
+      suggestions: ['Báo cáo nhanh tồn kho hôm nay', 'Tư vấn mùa mưa và độ ẩm', 'Lô hàng nào sắp hết hạn?'],
     };
   }
 
@@ -509,25 +520,25 @@ Yêu cầu trả lời:
     };
   }
 
-  // Nhánh 2: Hỏi về rủi ro thời tiết, mùa vụ, bão lũ, ngập úng, hạn hán, cuối tuần
-  if (lowerMsg.includes('thời tiết') || lowerMsg.includes('bão') || lowerMsg.includes('mưa') || lowerMsg.includes('ngập') || lowerMsg.includes('hạn hán') || lowerMsg.includes('rủi ro') || lowerMsg.includes('cuối tuần') || lowerMsg.includes('mùa vụ')) {
+  // Nhánh 2: Hỏi về rủi ro thời tiết, mùa vụ, mùa mưa, độ ẩm, cuối tuần
+  if (lowerMsg.includes('thời tiết') || lowerMsg.includes('mùa mưa') || lowerMsg.includes('ẩm') || lowerMsg.includes('bão') || lowerMsg.includes('mưa') || lowerMsg.includes('rủi ro') || lowerMsg.includes('cuối tuần') || lowerMsg.includes('mùa vụ')) {
     const corridorInfo = externalContext.corridors.map((c) =>
       `• **${c.route}** (${c.products}):\n  - Trạng thái: **${c.risk_level}**\n  - Đánh giá: *${c.reason}*`
     ).join('\n\n');
 
     return {
-      reply: `🌦️ **Phân tích Rủi ro Thời tiết & Chuỗi Cung ứng [${externalContext.scenario_title}]:**\n\n` +
-        `🌤️ **Điểm tin thời tiết:** ${externalContext.weather_briefing}\n\n` +
-        `🚛 **Tình hình các hành lang vận chuyển chính:**\n${corridorInfo}\n\n` +
-        `💡 **Chiến lược đề xuất của AI:**\n` +
-        `1. Kích hoạt mức tồn an toàn cao hơn cho nhóm Rau củ quả, Thực phẩm tươi sống.\n` +
-        `2. Tận dụng các nhà cung ứng nội thành TP.HCM (Vinamilk, Acecook, Masan) để bù nhanh trong 24h.\n` +
-        `3. Bấm nút 1-Click bên dưới để tự động tạo phiếu nhập kho theo đúng NCC hợp đồng.`,
+      reply: `🌦️ **Khuyến nghị Kho theo Thời tiết & Mùa vụ [${externalContext.scenario_title}]:**\n\n` +
+        `🌤️ **Nhận định hiện tại:** ${externalContext.weather_briefing}\n\n` +
+        `🚛 **Tình hình các tuyến cung ứng:**\n${corridorInfo}\n\n` +
+        `💡 **Chiến lược AI phân tách 2 nhóm hàng:**\n` +
+        `1. **Nhóm Đồ khô & Tích trữ** (mì gói, gạo ST25, dầu ăn, gia vị): Dự phòng nhẹ **+20%** tránh thiếu hàng mùa mưa.\n` +
+        `2. **Nhóm Nhạy độ ẩm & Tươi sống** (rau củ, bánh quy, đường, hàng cận date): Nhắc đẩy bán / giảm giá nhẹ **10–15%** hoặc ghép Combo xả hàng FEFO.\n` +
+        `3. Bấm nút 1-Click bên dưới để lập phiếu nhập theo NCC có điểm AI cao nhất.`,
       engine_used: 'rule-based-fallback',
       actions,
       scenario: externalContext.scenario,
       weather_briefing: externalContext.weather_briefing,
-      suggestions: ['Mặt hàng nào nguy cơ đứt gãy trong 48h tới?', 'Báo cáo nhanh tồn kho hôm nay'],
+      suggestions: ['Mặt hàng nào nguy cơ thiếu trong 48h tới?', 'Báo cáo nhanh tồn kho hôm nay'],
     };
   }
 

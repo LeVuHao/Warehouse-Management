@@ -18,6 +18,7 @@ import {
   Sparkles,
   TrendingUp,
   Truck,
+  X,
   Zap,
 } from 'lucide-react';
 import api from '@/lib/api';
@@ -39,6 +40,8 @@ export default function ReplenishmentPage() {
   const [aiSuggestions, setAiSuggestions] = useState(null);
   const [aiError, setAiError] = useState('');
   const [showAiPanel, setShowAiPanel] = useState(false);
+  const [selectedSupByIndex, setSelectedSupByIndex] = useState({});
+  const [dismissedAiIds, setDismissedAiIds] = useState({});
 
   const loadSuggestions = async () => {
     setLoading(true);
@@ -60,6 +63,8 @@ export default function ReplenishmentPage() {
     setAiLoading(true);
     setAiError('');
     setShowAiPanel(true);
+    setSelectedSupByIndex({});
+    setDismissedAiIds({});
     try {
       const res = await api.get(`/inventory/replenishments/ai-suggest?scenario=${currentScenario}`);
       setAiSuggestions(res.data);
@@ -72,7 +77,7 @@ export default function ReplenishmentPage() {
 
   const priorityConfig = {
     urgent: { label: 'Khẩn cấp', cls: 'bg-red-100 text-red-700' },
-    high:   { label: 'Cao',      cls: 'bg-orange-100 text-orange-700' },
+    high: { label: 'Cao', cls: 'bg-orange-100 text-orange-700' },
     medium: { label: 'Trung bình', cls: 'bg-yellow-100 text-yellow-700' },
   };
 
@@ -116,16 +121,35 @@ export default function ReplenishmentPage() {
       })),
     };
 
+    api
+      .post('/inventory/ai-feedback', {
+        feature_type: 'REPLENISHMENT',
+        product_id: supplier.items?.[0]?.product_id || null,
+        supplier_id: supplier.supplier_id,
+        scenario: currentScenario,
+        user_action: 'ACCEPTED',
+        recommended_value: supplier.items?.[0]?.suggested_qty || null,
+        final_value: supplier.items?.[0]?.suggested_qty || null,
+        note: `Tạo phiếu nhập theo nhóm NCC (${supplier.supplier_name})`,
+      })
+      .catch(() => {});
+
     localStorage.setItem('replenishmentDraft', JSON.stringify(draft));
     router.push('/dashboard/imports/new?draft=replenishment');
   };
 
-  const createDraftFromAiSuggestion = (s) => {
+  const createDraftFromAiSuggestion = (s, activeSup) => {
+    const chosenSupplierId = activeSup?.supplier_id || s.supplier_id;
+    const chosenSupplierName = activeSup?.supplier_name || s.supplier_name;
+    const chosenPrice = activeSup?.contract_price ?? s.estimated_price;
+    const chosenLeadTime = activeSup?.effective_lead_time ?? s.lead_time_days ?? 2;
+    const isModified = activeSup && activeSup.rank > 1;
+
     const draft = {
-      supplierId: s.supplier_id,
-      supplierName: s.supplier_name,
-      note: `Phiếu nhập tạo từ đề xuất AI: ${s.reason}`,
-      estimatedDeliveryDays: s.lead_time_days || 2,
+      supplierId: chosenSupplierId,
+      supplierName: chosenSupplierName,
+      note: `Phiếu nhập từ AI (${chosenSupplierName}${isModified ? ` - Rank #${activeSup.rank}` : ' - Top #1'}): ${s.reason}`,
+      estimatedDeliveryDays: chosenLeadTime,
       items: [
         {
           product_id: s.product_id,
@@ -133,14 +157,45 @@ export default function ReplenishmentPage() {
           product_code: s.product_code || `SP-${s.product_id}`,
           unit: s.unit || 'cái',
           quantity: s.suggested_qty,
-          unit_price: s.estimated_price,
+          unit_price: chosenPrice,
           category: s.category || 'Hàng hóa',
         },
       ],
     };
 
+    api
+      .post('/inventory/ai-feedback', {
+        feature_type: 'REPLENISHMENT',
+        product_id: s.product_id,
+        supplier_id: chosenSupplierId,
+        scenario: currentScenario,
+        user_action: isModified ? 'MODIFIED' : 'ACCEPTED',
+        recommended_value: s.suggested_qty,
+        final_value: s.suggested_qty,
+        note: isModified
+          ? `Chọn NCC #${activeSup.rank} (${chosenSupplierName}) thay vì #1`
+          : `Chấp nhận khuyến nghị AI #1 (${chosenSupplierName})`,
+      })
+      .catch(() => {});
+
     localStorage.setItem('replenishmentDraft', JSON.stringify(draft));
     router.push('/dashboard/imports/new?draft=replenishment');
+  };
+
+  const handleDismissAiSuggestion = (s, idx) => {
+    setDismissedAiIds((prev) => ({ ...prev, [`${s.product_id}-${idx}`]: true }));
+    api
+      .post('/inventory/ai-feedback', {
+        feature_type: 'REPLENISHMENT',
+        product_id: s.product_id,
+        supplier_id: s.supplier_id || null,
+        scenario: currentScenario,
+        user_action: 'REJECTED',
+        recommended_value: s.suggested_qty,
+        final_value: 0,
+        note: `Bỏ qua khuyến nghị nhập ${s.product_name}`,
+      })
+      .catch(() => {});
   };
 
   if (loading) {
@@ -249,84 +304,163 @@ export default function ReplenishmentPage() {
                 <span>Tạo lúc: {new Date(aiSuggestions.generated_at).toLocaleString('vi-VN')} ({aiSuggestions.low_stock_count} SP cần nhập)</span>
               </div>
 
-              {(aiSuggestions.suggestions || []).map((s, i) => (
-                <div key={i} className="flex flex-col gap-4 rounded-xl border border-purple-200 bg-white p-5 shadow-sm transition hover:border-purple-300 dark:border-purple-800/80 dark:bg-slate-900 lg:flex-row lg:items-center lg:justify-between">
-                  <div className="flex-1 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-base font-bold text-slate-800 dark:text-slate-100">{s.product_name}</span>
-                      <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-mono font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                        {s.product_code || `SP-${s.product_id}`}
-                      </span>
-                      <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${(priorityConfig[s.priority] || priorityConfig.medium).cls}`}>
-                        {(priorityConfig[s.priority] || priorityConfig.medium).label}
-                      </span>
-                    </div>
+              {(aiSuggestions.suggestions || [])
+                .filter((s, i) => !dismissedAiIds[`${s.product_id}-${i}`])
+                .map((s, i) => {
+                  const rankedList = s.recommended_suppliers || [];
+                  const selectedId = selectedSupByIndex[s.product_id];
+                  const activeSup =
+                    rankedList.find((r) => r.supplier_id === selectedId) ||
+                    rankedList[0] || {
+                      rank: 1,
+                      supplier_id: s.supplier_id,
+                      supplier_name: s.supplier_name,
+                      contract_price: s.estimated_price,
+                      effective_lead_time: s.lead_time_days || 2,
+                    };
+                  const activePrice = activeSup?.contract_price ?? s.estimated_price;
 
-                    {/* Chỉ số chuỗi cung ứng trực quan */}
-                    <div className="flex flex-wrap gap-2 text-xs">
-                      <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-1 font-medium text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
-                        📦 Tồn: <strong>{s.current_stock}</strong> / min {s.min_stock} {s.unit || 'sp'}
-                      </span>
-                      <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-1 font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
-                        <Zap className="h-3 w-3" /> Xuất: <strong>~{s.daily_velocity || '—'}</strong> {s.unit || 'sp'}/ngày
-                      </span>
-                      <span className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium ${Number(s.runout_days) <= Number(s.lead_time_days || 2) ? 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'}`}>
-                        <Clock className="h-3 w-3" /> Cạn kho sau: <strong>{s.runout_days !== undefined ? `${s.runout_days} ngày` : '—'}</strong>
-                      </span>
-                      <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-1 font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
-                        <Truck className="h-3 w-3" /> Giao hàng: <strong>{s.lead_time_days || 2} ngày</strong>
-                      </span>
-                    </div>
-
-                    {/* Lý do AI phân tích */}
-                    <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                      💡 <span className="font-medium text-slate-800 dark:text-slate-200">Phân tích AI:</span> {s.reason}
-                    </p>
-
-                    {s.xai_trace && (
-                      <details className="rounded-lg border border-purple-100 dark:border-purple-900/50 bg-purple-50/50 dark:bg-purple-950/20 px-3 py-2 text-[11px] text-slate-700 dark:text-slate-300">
-                        <summary className="cursor-pointer font-semibold text-purple-700 dark:text-purple-300">
-                          📐 Xem luồng tính toán AI (Input ➔ WMA ➔ ROP Động ➔ Output)
-                        </summary>
-                        <div className="mt-2 space-y-1 font-mono text-[10.5px]">
-                          <div>
-                            • <strong>Input DB:</strong> Tồn={s.xai_trace.inputs.current_stock}, Min={s.xai_trace.inputs.min_stock}, Xuất 30d={s.xai_trace.inputs.export_30d_total}, Cự ly NCC={s.xai_trace.inputs.distance_km}km ({s.xai_trace.inputs.scenario})
-                          </div>
-                          {s.xai_trace.steps.map((st, stIdx) => (
-                            <div key={stIdx}>• {st}</div>
-                          ))}
+                  return (
+                    <div key={`${s.product_id}-${i}`} className="flex flex-col gap-4 rounded-xl border border-purple-200 bg-white p-5 shadow-sm transition hover:border-purple-300 dark:border-purple-800/80 dark:bg-slate-900 lg:flex-row lg:items-center lg:justify-between">
+                      <div className="flex-1 space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-base font-bold text-slate-800 dark:text-slate-100">{s.product_name}</span>
+                          <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-mono font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                            {s.product_code || `SP-${s.product_id}`}
+                          </span>
+                          <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${(priorityConfig[s.priority] || priorityConfig.medium).cls}`}>
+                            {(priorityConfig[s.priority] || priorityConfig.medium).label}
+                          </span>
+                          {s.seasonal_badge && s.seasonal_role && s.seasonal_role !== 'NORMAL' && (
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold border ${
+                                s.seasonal_role === 'DRY_STOCKPILE'
+                                  ? 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800'
+                                  : s.seasonal_role === 'HUMIDITY_SENSITIVE'
+                                  ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                                  : 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800'
+                              }`}
+                            >
+                              {s.seasonal_badge}
+                            </span>
+                          )}
                         </div>
-                      </details>
-                    )}
 
-                    <p className="text-xs text-slate-400">
-                      NCC chỉ định: <span className="font-semibold text-purple-700 dark:text-purple-300">{s.supplier_name}</span>
-                    </p>
-                  </div>
+                        {/* Chỉ số chuỗi cung ứng trực quan */}
+                        <div className="flex flex-wrap gap-2 text-xs">
+                          <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-1 font-medium text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+                            📦 Tồn: <strong>{s.current_stock}</strong> / min {s.min_stock} {s.unit || 'sp'}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-1 font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
+                            <Zap className="h-3 w-3" /> Xuất: <strong>~{s.daily_velocity || '—'}</strong> {s.unit || 'sp'}/ngày
+                          </span>
+                          <span className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium ${Number(s.runout_days) <= Number(activeSup?.effective_lead_time || 2) ? 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'}`}>
+                            <Clock className="h-3 w-3" /> Cạn kho sau: <strong>{s.runout_days !== undefined ? `${s.runout_days} ngày` : '—'}</strong>
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-1 font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+                            <Truck className="h-3 w-3" /> Giao hàng: <strong>{activeSup?.effective_lead_time || s.lead_time_days || 2} ngày</strong>
+                          </span>
+                        </div>
 
-                  {/* Cột tính toán số lượng & Nút tạo phiếu nhập */}
-                  <div className="flex flex-col items-start justify-between gap-3 border-t border-slate-100 pt-3 dark:border-slate-800 sm:flex-row sm:items-center lg:flex-col lg:items-end lg:border-t-0 lg:pt-0">
-                    <div className="text-left lg:text-right">
-                      <p className="text-xs font-medium uppercase tracking-wider text-slate-400">Số lượng đề xuất</p>
-                      <p className="text-lg font-extrabold text-purple-700 dark:text-purple-300">
-                        +{s.suggested_qty} {s.unit || 'sản phẩm'}
-                      </p>
-                      <p className="text-xs text-slate-400">
-                        ~{new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(Number(s.estimated_price || 0) * Number(s.suggested_qty || 0))}
-                      </p>
+                        {/* Lý do AI phân tích */}
+                        <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                          💡 <span className="font-medium text-slate-800 dark:text-slate-200">Phân tích AI:</span> {s.reason}
+                        </p>
+
+                        {/* Multi-Criteria Supplier Recommender Top-K */}
+                        {rankedList.length > 0 && (
+                          <div className="rounded-xl border border-indigo-100 dark:border-indigo-900/50 bg-indigo-50/40 dark:bg-indigo-950/20 p-2.5 space-y-1.5">
+                            <p className="text-[11px] font-bold text-indigo-800 dark:text-indigo-300">
+                              🏆 AI Chấm điểm & Xếp hạng Nhà cung cấp (Giá + Tốc độ + QC + Cự ly):
+                            </p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {rankedList.map((r) => {
+                                const isChosen = activeSup?.supplier_id === r.supplier_id;
+                                return (
+                                  <button
+                                    key={r.supplier_id}
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedSupByIndex((prev) => ({ ...prev, [s.product_id]: r.supplier_id }))
+                                    }
+                                    className={`text-left rounded-lg border px-2.5 py-1.5 text-[11px] transition cursor-pointer ${
+                                      isChosen
+                                        ? 'border-indigo-500 bg-indigo-600 text-white shadow-xs'
+                                        : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                                    }`}
+                                  >
+                                    <div className="font-bold flex items-center gap-1.5">
+                                      <span>#{r.rank} {r.supplier_name}</span>
+                                      <span className={`rounded px-1 py-0.2 text-[10px] ${isChosen ? 'bg-white/20 text-white' : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900 dark:text-indigo-300'}`}>
+                                        {r.total_score}/100
+                                      </span>
+                                    </div>
+                                    <div className={`text-[10px] mt-0.5 ${isChosen ? 'text-indigo-100' : 'text-slate-500 dark:text-slate-400'}`}>
+                                      {formatCurrency(r.contract_price)} • LT {r.effective_lead_time}d • QC {r.qc_rate_pct}% • {r.reason_tag}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {s.xai_trace && (
+                          <details className="rounded-lg border border-purple-100 dark:border-purple-900/50 bg-purple-50/50 dark:bg-purple-950/20 px-3 py-2 text-[11px] text-slate-700 dark:text-slate-300">
+                            <summary className="cursor-pointer font-semibold text-purple-700 dark:text-purple-300">
+                              📐 Xem luồng tính toán AI (Input ➔ WMA ➔ ROP Động ➔ Chấm điểm NCC)
+                            </summary>
+                            <div className="mt-2 space-y-1 font-mono text-[10.5px]">
+                              <div>
+                                • <strong>Input DB:</strong> Tồn={s.xai_trace.inputs.current_stock}, Min={s.xai_trace.inputs.min_stock}, Xuất 30d={s.xai_trace.inputs.export_30d_total}, Cự ly NCC={s.xai_trace.inputs.distance_km}km ({s.xai_trace.inputs.scenario})
+                              </div>
+                              {s.xai_trace.steps.map((st, stIdx) => (
+                                <div key={stIdx}>• {st}</div>
+                              ))}
+                            </div>
+                          </details>
+                        )}
+
+                        <p className="text-xs text-slate-400">
+                          NCC đang chọn: <span className="font-semibold text-purple-700 dark:text-purple-300">{activeSup?.supplier_name || s.supplier_name}</span>
+                        </p>
+                      </div>
+
+                      {/* Cột tính toán số lượng & Nút tạo phiếu nhập */}
+                      <div className="flex flex-col items-start justify-between gap-3 border-t border-slate-100 pt-3 dark:border-slate-800 sm:flex-row sm:items-center lg:flex-col lg:items-end lg:border-t-0 lg:pt-0">
+                        <div className="text-left lg:text-right">
+                          <p className="text-xs font-medium uppercase tracking-wider text-slate-400">Số lượng đề xuất</p>
+                          <p className="text-lg font-extrabold text-purple-700 dark:text-purple-300">
+                            +{s.suggested_qty} {s.unit || 'sản phẩm'}
+                          </p>
+                          <p className="text-xs text-slate-400">
+                            ~{formatCurrency(Number(activePrice || 0) * Number(s.suggested_qty || 0))}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleDismissAiSuggestion(s, i)}
+                            title="Bỏ qua đề xuất này (Ghi nhận Feedback)"
+                            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-xs font-medium text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            Bỏ qua
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => createDraftFromAiSuggestion(s, activeSup)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-purple-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-purple-700 active:scale-95"
+                          >
+                            <FilePlus className="h-3.5 w-3.5" />
+                            Tạo phiếu nhập ({activeSup?.rank > 1 ? `#${activeSup.rank}` : 'AI #1'})
+                          </button>
+                        </div>
+                      </div>
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={() => createDraftFromAiSuggestion(s)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-purple-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-purple-700 active:scale-95"
-                    >
-                      <FilePlus className="h-3.5 w-3.5" />
-                      Tạo phiếu nhập từ gợi ý này
-                    </button>
-                  </div>
-                </div>
-              ))}
+                  );
+                })}
             </div>
           )}
         </div>

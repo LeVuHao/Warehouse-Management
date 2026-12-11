@@ -7,6 +7,8 @@ const {
 const {
   computeExpiryRiskIndex,
   resolveScenarioConfig,
+  getSeasonalProductRole,
+  rankSuppliersForProduct,
 } = require('../services/inventoryForecastService');
 
 describe('validateImportItem', () => {
@@ -74,8 +76,36 @@ describe('computeExpiryRiskIndex', () => {
 });
 
 describe('resolveScenarioConfig', () => {
-  test('maps legacy STORM alias and RAIN_FLOOD properly', () => {
-    expect(resolveScenarioConfig('STORM').key).toBe('STORM_CENTRAL');
-    expect(resolveScenarioConfig('RAIN_FLOOD').weatherMultiplier).toBe(1.25);
+  test('maps legacy STORM alias and RAINY_SEASON properly', () => {
+    expect(resolveScenarioConfig('STORM').key).toBe('RAINY_SEASON');
+    expect(resolveScenarioConfig('RAIN_FLOOD').weatherMultiplier).toBe(1.2);
+    expect(resolveScenarioConfig('RAINY_SEASON').demandMultiplier).toBe(1.15);
+  });
+
+  test('differentiates dry stockpile vs humidity sensitive roles in RAINY_SEASON', () => {
+    const dry = getSeasonalProductRole({ category: 'Thực phẩm khô và Nhu yếu phẩm', name: 'Mì Hảo Hảo' });
+    const humid = getSeasonalProductRole({ category: 'Thực phẩm tươi sống', name: 'Bánh quy bơ' });
+    expect(dry.role).toBe('DRY_STOCKPILE');
+    expect(dry.rainyDemandFactor).toBeGreaterThan(1.0);
+    expect(humid.role).toBe('HUMIDITY_SENSITIVE');
+    expect(humid.rainyDemandFactor).toBeLessThan(1.0);
+  });
+});
+
+describe('rankSuppliersForProduct', () => {
+  test('ranks competing suppliers by composite weighted score [0..100]', () => {
+    const ranked = rankSuppliersForProduct(
+      [
+        { contract_price: 90000, lead_time_days: 5, supplier: { id: 1, name: 'NCC Giá Rẻ Chậm', distance_km: 80 } },
+        { contract_price: 95000, lead_time_days: 1, supplier: { id: 2, name: 'NCC Gần Nhanh Chất Lượng', distance_km: 12 } },
+      ],
+      new Map([[1, 0.9], [2, 0.99]]),
+      resolveScenarioConfig('RAINY_SEASON'),
+      true
+    );
+    expect(ranked).toHaveLength(2);
+    expect(ranked[0].rank).toBe(1);
+    expect(ranked[0].supplier_id).toBe(2);
+    expect(ranked[0].total_score).toBeGreaterThanOrEqual(ranked[1].total_score);
   });
 });

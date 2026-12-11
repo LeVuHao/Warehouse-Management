@@ -222,3 +222,19 @@ model ExportDetail {
 
   @@map("export_details")
 }
+
+model AiFeedbackLog {
+  id                Int      @id @default(autoincrement())
+  feature_type      String   @db.VarChar(60) // "REPLENISHMENT", "LIQUIDATION", "SUPPLIER_RANK", "COMBO_EXPORT", "CHAT_ACTION"
+  product_id        Int?
+  supplier_id       Int?
+  scenario          String   @default("NORMAL") @db.VarChar(40)
+  user_action       String   @db.VarChar(30) // "ACCEPTED", "MODIFIED", "REJECTED"
+  recommended_value String?  @db.Text
+  final_value       String?  @db.Text
+  note              String?  @db.Text
+  user_id           Int?
+  created_at        DateTime @default(now()) @db.Timestamp(6)
+
+  @@map("ai_feedback_logs")
+}

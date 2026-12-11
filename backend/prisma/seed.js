@@ -65,18 +65,16 @@ async function main() {
   console.log(`[OK] Seeded ${suppliers.length} suppliers.`);
 
   // 4. Seed Locations
-  console.log('Seeding 10 shelves across 5 Category-matching zones...');
+  console.log('Seeding 8 shelves across 4 FMCG Category zones...');
   const locationsData = [
-    { location_code: 'TPTS-A', name: 'Kệ A - Tươi sống', zone: 'Thực phẩm tươi sống', max_capacity: 500 },
-    { location_code: 'TPTS-B', name: 'Kệ B - Tươi sống', zone: 'Thực phẩm tươi sống', max_capacity: 500 },
+    { location_code: 'TPTS-A', name: 'Kệ A - Tươi sống (Kho lạnh)', zone: 'Thực phẩm tươi sống', max_capacity: 500 },
+    { location_code: 'TPTS-B', name: 'Kệ B - Rau củ quả tươi', zone: 'Thực phẩm tươi sống', max_capacity: 500 },
     { location_code: 'TPK-NYP-A', name: 'Kệ A - Thực phẩm khô', zone: 'Thực phẩm khô và Nhu yếu phẩm', max_capacity: 1000 },
-    { location_code: 'TPK-NYP-B', name: 'Kệ B - Nhu yếu phẩm', zone: 'Thực phẩm khô và Nhu yếu phẩm', max_capacity: 1000 },
-    { location_code: 'DUBK-A', name: 'Kệ A - Đồ uống & Bánh kẹo', zone: 'Đồ uống và bánh kẹo', max_capacity: 800 },
-    { location_code: 'DUBK-B', name: 'Kệ B - Đồ uống & Bánh kẹo', zone: 'Đồ uống và bánh kẹo', max_capacity: 800 },
-    { location_code: 'HMP-A', name: 'Kệ A - Hóa mỹ phẩm', zone: 'Hóa mỹ phẩm', max_capacity: 600 },
-    { location_code: 'HMP-B', name: 'Kệ B - Hóa mỹ phẩm', zone: 'Hóa mỹ phẩm', max_capacity: 600 },
-    { location_code: 'DDGD-A', name: 'Kệ A - Đồ dùng gia đình', zone: 'Đồ dùng gia đình', max_capacity: 700 },
-    { location_code: 'DDGD-B', name: 'Kệ B - Đồ dùng gia đình', zone: 'Đồ dùng gia đình', max_capacity: 700 }
+    { location_code: 'TPK-NYP-B', name: 'Kệ B - Gia vị & Nhu yếu phẩm', zone: 'Thực phẩm khô và Nhu yếu phẩm', max_capacity: 1000 },
+    { location_code: 'DUBK-A', name: 'Kệ A - Bia & Nước giải khát', zone: 'Đồ uống và bánh kẹo', max_capacity: 800 },
+    { location_code: 'DUBK-B', name: 'Kệ B - Sữa & Bánh kẹo', zone: 'Đồ uống và bánh kẹo', max_capacity: 800 },
+    { location_code: 'HMP-A', name: 'Kệ A - Hóa mỹ phẩm gia đình', zone: 'Hóa mỹ phẩm', max_capacity: 600 },
+    { location_code: 'HMP-B', name: 'Kệ B - Chăm sóc cá nhân', zone: 'Hóa mỹ phẩm', max_capacity: 600 }
   ];
 
   const locations = [];
@@ -86,79 +84,57 @@ async function main() {
     const createdLoc = await prisma.location.create({ data: l });
     locations.push(createdLoc);
     
-    // Quick helper to map primary shelf per zone
     if (!shelfByCategory[l.zone]) {
       shelfByCategory[l.zone] = createdLoc.id;
     }
   }
   console.log(`[OK] Seeded ${locations.length} shelf locations.`);
 
-  // 5. Seed Products & SupplierProductPrices
-  console.log('Seeding 50 products linked with supplier contract prices...');
+  // 5. Seed 30 Focused FMCG Products & Competing SupplierProductPrices
+  console.log('Seeding 30 focused FMCG products with multi-supplier trade-offs...');
   const rawProductsData = [
-    // --- Group 1: Thực phẩm tươi sống ---
-    { code: "TS001", name: "Thịt ba rọi heo CP tươi sạch", unit: "Kg", price: 140000, cat: "Thực phẩm tươi sống", sup_idx: [9, 2] },
-    { code: "TS002", name: "Đùi tỏi gà CP tươi đóng khay", unit: "Kg", price: 85000, cat: "Thực phẩm tươi sống", sup_idx: [9, 2] },
-    { code: "TS003", name: "Cánh gà tươi CP", unit: "Kg", price: 95000, cat: "Thực phẩm tươi sống", sup_idx: [9] },
-    { code: "TS004", name: "Trứng gà Ba Huân sạch tiệt trùng", unit: "Hộp 10 quả", price: 32000, cat: "Thực phẩm tươi sống", sup_idx: [2, 9] },
-    { code: "TS005", name: "Trứng vịt Ba Huân sạch tiệt trùng", unit: "Hộp 10 quả", price: 38000, cat: "Thực phẩm tươi sống", sup_idx: [9] },
-    { code: "TS006", name: "Cá hồi phi lê tươi Nauy nhập khẩu", unit: "Kg", price: 360000, cat: "Thực phẩm tươi sống", sup_idx: [9, 2] },
-    { code: "TS007", name: "Tôm thẻ chân trắng tươi sống cỡ lớn", unit: "Kg", price: 220000, cat: "Thực phẩm tươi sống", sup_idx: [9] },
-    { code: "TS008", name: "Rau cải ngọt Bách Hóa Xanh organic", unit: "Gói 500g", price: 12000, cat: "Thực phẩm tươi sống", sup_idx: [9, 2] },
-    { code: "TS009", name: "Xà lách búp mỡ Đà Lạt giòn ngọt", unit: "Gói 300g", price: 16000, cat: "Thực phẩm tươi sống", sup_idx: [9] },
-    { code: "TS010", name: "Cà chua beef Đà Lạt mọng nước", unit: "Kg", price: 25000, cat: "Thực phẩm tươi sống", sup_idx: [9, 2] },
+    // --- Group 1: Thực phẩm tươi sống (8 SP - nhạy date & độ ẩm) ---
+    { code: "TS001", name: "Thịt ba rọi heo CP tươi sạch", unit: "Kg", price: 140000, cat: "Thực phẩm tươi sống", min_stock: 15, sup_idx: [9, 2, 6] },
+    { code: "TS002", name: "Đùi tỏi gà CP tươi đóng khay", unit: "Kg", price: 85000, cat: "Thực phẩm tươi sống", min_stock: 15, sup_idx: [9, 2] },
+    { code: "TS003", name: "Cánh gà tươi CP", unit: "Kg", price: 95000, cat: "Thực phẩm tươi sống", min_stock: 12, sup_idx: [9, 6] },
+    { code: "TS004", name: "Trứng gà Ba Huân sạch tiệt trùng", unit: "Hộp 10 quả", price: 32000, cat: "Thực phẩm tươi sống", min_stock: 20, sup_idx: [2, 9, 0] },
+    { code: "TS005", name: "Cá hồi phi lê tươi Nauy nhập khẩu", unit: "Kg", price: 360000, cat: "Thực phẩm tươi sống", min_stock: 8, sup_idx: [9, 2] },
+    { code: "TS006", name: "Rau cải ngọt Bách Hóa Xanh organic", unit: "Gói 500g", price: 12000, cat: "Thực phẩm tươi sống", min_stock: 20, sup_idx: [9, 2] },
+    { code: "TS007", name: "Xà lách búp mỡ Đà Lạt giòn ngọt", unit: "Gói 300g", price: 16000, cat: "Thực phẩm tươi sống", min_stock: 18, sup_idx: [9, 6] },
+    { code: "TS008", name: "Cà chua beef Đà Lạt mọng nước", unit: "Kg", price: 25000, cat: "Thực phẩm tươi sống", min_stock: 15, sup_idx: [9, 2] },
 
-    // --- Group 2: Thực phẩm khô và Nhu yếu phẩm ---
-    { code: "TK001", name: "Gạo thơm ST25 Neptune hạt ngọc", unit: "Túi 5kg", price: 185000, cat: "Thực phẩm khô và Nhu yếu phẩm", sup_idx: [2, 4] },
-    { code: "TK002", name: "Mì Hảo Hảo tôm chua cay chuẩn vị", unit: "Thùng 30 gói", price: 125000, cat: "Thực phẩm khô và Nhu yếu phẩm", sup_idx: [5, 2] },
-    { code: "TK003", name: "Nước mắm Nam Ngư Đệ Nhị thượng hạng", unit: "Chai 900ml", price: 34000, cat: "Thực phẩm khô và Nhu yếu phẩm", sup_idx: [2, 0] },
-    { code: "TK004", name: "Dầu ăn Simply 100% đậu nành", unit: "Chai 1 lít", price: 58000, cat: "Thực phẩm khô và Nhu yếu phẩm", sup_idx: [2, 6] },
-    { code: "TK005", name: "Đường tinh luyện trắng Biên Hòa", unit: "Gói 1kg", price: 26000, cat: "Thực phẩm khô và Nhu yếu phẩm", sup_idx: [2] },
-    { code: "TK006", name: "Hạt nêm Knorr hương vị thịt thăn", unit: "Gói 900g", price: 78000, cat: "Thực phẩm khô và Nhu yếu phẩm", sup_idx: [4, 2] },
-    { code: "TK007", name: "Tương ớt Chinsu cay nồng", unit: "Chai 250g", price: 15000, cat: "Thực phẩm khô và Nhu yếu phẩm", sup_idx: [2] },
-    { code: "TK008", name: "Muối i-ốt Visalco cao cấp", unit: "Gói 500g", price: 7000, cat: "Thực phẩm khô và Nhu yếu phẩm", sup_idx: [2, 3] },
-    { code: "TK009", name: "Bột ngọt Ajinomoto tinh khiết", unit: "Gói 454g", price: 36000, cat: "Thực phẩm khô và Nhu yếu phẩm", sup_idx: [2] },
-    { code: "TK010", name: "Cháo sen bát bảo Minh Trung bổ dưỡng", unit: "Lon 365g", price: 18000, cat: "Thực phẩm khô và Nhu yếu phẩm", sup_idx: [2, 5] },
+    // --- Group 2: Thực phẩm khô và Nhu yếu phẩm (8 SP - tích trữ mùa mưa) ---
+    { code: "TK001", name: "Gạo thơm ST25 Neptune hạt ngọc", unit: "Túi 5kg", price: 185000, cat: "Thực phẩm khô và Nhu yếu phẩm", min_stock: 15, sup_idx: [4, 2, 6] },
+    { code: "TK002", name: "Mì Hảo Hảo tôm chua cay chuẩn vị", unit: "Thùng 30 gói", price: 125000, cat: "Thực phẩm khô và Nhu yếu phẩm", min_stock: 20, sup_idx: [5, 2, 6] },
+    { code: "TK003", name: "Nước mắm Nam Ngư Đệ Nhị thượng hạng", unit: "Chai 900ml", price: 34000, cat: "Thực phẩm khô và Nhu yếu phẩm", min_stock: 15, sup_idx: [2, 0] },
+    { code: "TK004", name: "Dầu ăn Simply 100% đậu nành", unit: "Chai 1 lít", price: 58000, cat: "Thực phẩm khô và Nhu yếu phẩm", min_stock: 15, sup_idx: [6, 2] },
+    { code: "TK005", name: "Đường tinh luyện trắng Biên Hòa", unit: "Gói 1kg", price: 26000, cat: "Thực phẩm khô và Nhu yếu phẩm", min_stock: 15, sup_idx: [4, 2] },
+    { code: "TK006", name: "Hạt nêm Knorr hương vị thịt thăn", unit: "Gói 900g", price: 78000, cat: "Thực phẩm khô và Nhu yếu phẩm", min_stock: 12, sup_idx: [3, 2] },
+    { code: "TK007", name: "Tương ớt Chinsu cay nồng", unit: "Chai 250g", price: 15000, cat: "Thực phẩm khô và Nhu yếu phẩm", min_stock: 20, sup_idx: [2, 6] },
+    { code: "TK008", name: "Cháo sen bát bảo Minh Trung bổ dưỡng", unit: "Lon 365g", price: 18000, cat: "Thực phẩm khô và Nhu yếu phẩm", min_stock: 15, sup_idx: [5, 2] },
 
-    // --- Group 3: Đồ uống và bánh kẹo ---
-    { code: "BK001", name: "Thùng Bia Tiger lon bạc cao cấp", unit: "Thùng 24 lon", price: 385000, cat: "Đồ uống và bánh kẹo", sup_idx: [7, 1] },
-    { code: "BK002", name: "Thùng Nước ngọt Coca Cola vị nguyên bản", unit: "Thùng 24 lon", price: 210000, cat: "Đồ uống và bánh kẹo", sup_idx: [1, 7] },
-    { code: "BK003", name: "Thùng Nước ngọt Pepsi lon xanh", unit: "Thùng 24 lon", price: 205000, cat: "Đồ uống và bánh kẹo", sup_idx: [7, 1] },
-    { code: "BK004", name: "Sữa tươi Vinamilk 100% ít đường", unit: "Thùng 48 hộp x 180ml", price: 350000, cat: "Đồ uống và bánh kẹo", sup_idx: [0, 4] },
-    { code: "BK005", name: "Sữa lúa mạch uống Nestlé Milo", unit: "Thùng 48 hộp x 180ml", price: 375000, cat: "Đồ uống và bánh kẹo", sup_idx: [4, 0] },
-    { code: "BK006", name: "Nước khoáng Aquafina tinh khiết", unit: "Lốc 6 chai 500ml", price: 28000, cat: "Đồ uống và bánh kẹo", sup_idx: [7, 1] },
-    { code: "BK007", name: "Bánh quy Cosy Kinh Đô vị bơ truyền thống", unit: "Hộp 336g", price: 42000, cat: "Đồ uống và bánh kẹo", sup_idx: [2] },
-    { code: "BK008", name: "Bánh xốp Choco-Pie Orion kem sô cô la", unit: "Hộp 12 cái", price: 54000, cat: "Đồ uống và bánh kẹo", sup_idx: [2, 6] },
-    { code: "BK009", name: "Kẹo dẻo Haribo Goldbears nhập khẩu", unit: "Gói 80g", price: 22000, cat: "Đồ uống và bánh kẹo", sup_idx: [2] },
-    { code: "BK010", name: "Snack khoai tây Lays vị tự nhiên thơm giòn", unit: "Gói 95g", price: 19000, cat: "Đồ uống và bánh kẹo", sup_idx: [7, 2] },
+    // --- Group 3: Đồ uống và bánh kẹo (8 SP - cao điểm cuối tuần & bánh dễ ẩm) ---
+    { code: "BK001", name: "Thùng Bia Tiger lon bạc cao cấp", unit: "Thùng 24 lon", price: 385000, cat: "Đồ uống và bánh kẹo", min_stock: 18, sup_idx: [1, 7, 2] },
+    { code: "BK002", name: "Thùng Nước ngọt Coca Cola vị nguyên bản", unit: "Thùng 24 lon", price: 210000, cat: "Đồ uống và bánh kẹo", min_stock: 15, sup_idx: [1, 7] },
+    { code: "BK003", name: "Thùng Nước ngọt Pepsi lon xanh", unit: "Thùng 24 lon", price: 205000, cat: "Đồ uống và bánh kẹo", min_stock: 15, sup_idx: [7, 1] },
+    { code: "BK004", name: "Sữa tươi Vinamilk 100% ít đường", unit: "Thùng 48 hộp x 180ml", price: 350000, cat: "Đồ uống và bánh kẹo", min_stock: 14, sup_idx: [4, 0] },
+    { code: "BK005", name: "Sữa lúa mạch uống Nestlé Milo", unit: "Thùng 48 hộp x 180ml", price: 375000, cat: "Đồ uống và bánh kẹo", min_stock: 12, sup_idx: [4, 0] },
+    { code: "BK006", name: "Nước khoáng Aquafina tinh khiết", unit: "Lốc 6 chai 500ml", price: 28000, cat: "Đồ uống và bánh kẹo", min_stock: 20, sup_idx: [1, 7] },
+    { code: "BK007", name: "Bánh quy Cosy Kinh Đô vị bơ truyền thống", unit: "Hộp 336g", price: 42000, cat: "Đồ uống và bánh kẹo", min_stock: 15, sup_idx: [6, 2] },
+    { code: "BK008", name: "Snack khoai tây Lays vị tự nhiên thơm giòn", unit: "Gói 95g", price: 19000, cat: "Đồ uống và bánh kẹo", min_stock: 20, sup_idx: [7, 2] },
 
-    // --- Group 4: Hóa mỹ phẩm ---
-    { code: "MP001", name: "Dầu gội Clear mát lạnh bạc hà trị gàu", unit: "Chai 650g", price: 165000, cat: "Hóa mỹ phẩm", sup_idx: [3, 8] },
-    { code: "MP002", name: "Dầu gội Pantene ngăn rụng tóc nuôi dưỡng", unit: "Chai 650g", price: 158000, cat: "Hóa mỹ phẩm", sup_idx: [3, 8] },
-    { code: "MP003", name: "Sữa tắm Lifebuoy bảo vệ khỏi vi khuẩn", unit: "Chai 850g", price: 178000, cat: "Hóa mỹ phẩm", sup_idx: [3, 8] },
-    { code: "MP004", name: "Nước giặt Omo Matic xoáy bay vết bẩn", unit: "Túi 3.6kg", price: 215000, cat: "Hóa mỹ phẩm", sup_idx: [3] },
-    { code: "MP005", name: "Nước xả vải Downy huyền bí thơm lâu", unit: "Túi 3.5 lít", price: 228000, cat: "Hóa mỹ phẩm", sup_idx: [3] },
-    { code: "MP006", name: "Nước rửa chén Sunlight hương chanh đậm đặc", unit: "Chai 750g", price: 32000, cat: "Hóa mỹ phẩm", sup_idx: [3, 8] },
-    { code: "MP007", name: "Kem đánh răng P/S bảo vệ 123", unit: "Tuýp 240g", price: 38000, cat: "Hóa mỹ phẩm", sup_idx: [3] },
-    { code: "MP008", name: "Bàn chải đánh răng Colgate Slimsoft tơ mảnh", unit: "Cây", price: 35000, cat: "Hóa mỹ phẩm", sup_idx: [3, 8] },
-    { code: "MP009", name: "Xà bông cục diệt khuẩn Safeguard trắng", unit: "Cục 130g", price: 16000, cat: "Hóa mỹ phẩm", sup_idx: [3] },
-    { code: "MP010", name: "Nước lau sàn nhà Gift hương bạc hà mát lạnh", unit: "Chai 1 lít", price: 29000, cat: "Hóa mỹ phẩm", sup_idx: [3, 8] },
-
-    // --- Group 5: Đồ dùng gia đình ---
-    { code: "GD001", name: "Chảo siêu chống dính Sunhouse bền bỉ", unit: "Đường kính 26cm", price: 145000, cat: "Đồ dùng gia đình", sup_idx: [2, 4] },
-    { code: "GD002", name: "Nồi inox 3 đáy Happycook đun nấu nhanh", unit: "Đường kính 20cm", price: 235000, cat: "Đồ dùng gia đình", sup_idx: [2, 4] },
-    { code: "GD003", name: "Bộ lau nhà xoay tay 360 độ cao cấp Lock&Lock", unit: "Bộ", price: 490000, cat: "Đồ dùng gia đình", sup_idx: [4, 2] },
-    { code: "GD004", name: "Hộp nhựa bảo quản thực phẩm Duy Tân", unit: "Bộ 3 hộp", price: 68000, cat: "Đồ dùng gia đình", sup_idx: [2] },
-    { code: "GD005", name: "Bình giữ nhiệt kim loại Lock&Lock cao cấp", unit: "Cái", price: 295000, cat: "Đồ dùng gia đình", sup_idx: [4, 2] },
-    { code: "GD006", name: "Chổi quét nhà nhựa dẻo cán inox Duy Tân", unit: "Cây", price: 45000, cat: "Đồ dùng gia đình", sup_idx: [2] },
-    { code: "GD007", name: "Thùng rác đạp chân Duy Tân siêu bền", unit: "Cái", price: 85000, cat: "Đồ dùng gia đình", sup_idx: [2, 4] },
-    { code: "GD008", name: "Dao chặt xương chất liệu thép Sunhouse", unit: "Cây", price: 125000, cat: "Đồ dùng gia đình", sup_idx: [2] },
-    { code: "GD009", name: "Bộ chén bát ăn cơm sứ trắng Minh Long", unit: "Bộ 6 cái", price: 180000, cat: "Đồ dùng gia đình", sup_idx: [2] },
-    { code: "GD010", name: "Khăn lau đa năng Microfiber siêu thấm hút", unit: "Gói 5 cái", price: 35000, cat: "Đồ dùng gia đình", sup_idx: [3, 4] }
+    // --- Group 4: Hóa mỹ phẩm thiết yếu (6 SP) ---
+    { code: "MP001", name: "Dầu gội Clear mát lạnh bạc hà trị gàu", unit: "Chai 650g", price: 165000, cat: "Hóa mỹ phẩm", min_stock: 10, sup_idx: [3, 8] },
+    { code: "MP002", name: "Sữa tắm Lifebuoy bảo vệ khỏi vi khuẩn", unit: "Chai 850g", price: 178000, cat: "Hóa mỹ phẩm", min_stock: 10, sup_idx: [3, 8] },
+    { code: "MP003", name: "Nước giặt Omo Matic xoáy bay vết bẩn", unit: "Túi 3.6kg", price: 215000, cat: "Hóa mỹ phẩm", min_stock: 12, sup_idx: [3, 2] },
+    { code: "MP004", name: "Nước xả vải Downy huyền bí thơm lâu", unit: "Túi 3.5 lít", price: 228000, cat: "Hóa mỹ phẩm", min_stock: 10, sup_idx: [3, 8] },
+    { code: "MP005", name: "Nước rửa chén Sunlight hương chanh đậm đặc", unit: "Chai 750g", price: 32000, cat: "Hóa mỹ phẩm", min_stock: 15, sup_idx: [3, 2] },
+    { code: "MP006", name: "Kem đánh răng P/S bảo vệ 123", unit: "Tuýp 240g", price: 38000, cat: "Hóa mỹ phẩm", min_stock: 15, sup_idx: [3, 8] }
   ];
 
-  const discounts = [0.80, 0.85, 0.90];
-  const leadTimes = [1, 2, 3];
+  // Định nghĩa rõ sự đánh đổi (Trade-off): NCC đầu giá rẻ hơn nhưng giao chậm hơn; NCC thứ 2/3 nội thành giao nhanh hơn!
+  const tierDiscounts = [0.80, 0.87, 0.91];
+  const tierLeadTimes = [3, 1, 2];
   let productCount = 0;
 
   for (const raw of rawProductsData) {
@@ -170,8 +146,8 @@ async function main() {
         name: raw.name,
         unit: raw.unit,
         category: raw.cat,
-        description: `Sản phẩm bách hóa chất lượng cao: ${raw.name}. Đảm bảo chất lượng kiểm định.`,
-        min_stock: 10,
+        description: `Sản phẩm bách hóa thiết yếu: ${raw.name}.`,
+        min_stock: raw.min_stock || 12,
         unit_price: raw.price,
         location_id: defaultLocationId,
         is_active: true
@@ -180,12 +156,13 @@ async function main() {
 
     productCount++;
 
-    // Link suppliers
-    for (const idx of raw.sup_idx) {
+    // Link competing suppliers với trade-off rõ ràng giữa Giá và Thời gian giao hàng
+    for (let sPos = 0; sPos < raw.sup_idx.length; sPos++) {
+      const idx = raw.sup_idx[sPos];
       const dbSupplier = suppliers[idx];
-      const discount = discounts[Math.floor(Math.random() * discounts.length)];
-      const contractPrice = Math.round(raw.price * discount * 100) / 100;
-      const leadTime = leadTimes[Math.floor(Math.random() * leadTimes.length)];
+      const discount = tierDiscounts[sPos] ?? 0.90;
+      const contractPrice = Math.round(raw.price * discount);
+      const leadTime = tierLeadTimes[sPos] ?? 2;
 
       await prisma.supplierProductPrice.create({
         data: {

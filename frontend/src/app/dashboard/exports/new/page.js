@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useDialogStore } from '@/store/useDialogStore';
 import QRScannerModal from '@/components/QRScannerModal';
@@ -21,6 +21,7 @@ import {
   QrCode,
   MapPin,
   Loader2,
+  Sparkles,
 } from 'lucide-react';
 import api from '@/lib/api';
 
@@ -76,6 +77,8 @@ export default function NewExportPage() {
   const [estimatedDeliveryDays, setEstimatedDeliveryDays] = useState(null);
   const [geocoding, setGeocoding] = useState(false);
   const [showDeliveryMap, setShowDeliveryMap] = useState(false);
+  const [comboSuggestions, setComboSuggestions] = useState([]);
+  const comboKeyRef = useRef(0);
 
   const handleGeocodeAddress = async () => {
     if (!deliveryAddress || deliveryAddress.trim().length < 5) {
@@ -340,6 +343,87 @@ export default function NewExportPage() {
   };
 
   const selectedProductIds = items.map((item) => item.productId).filter(Boolean);
+  const selectedProductIdsKey = selectedProductIds.join(',');
+
+  useEffect(() => {
+    if (reason !== 'SELL' || !selectedProductIdsKey) {
+      const clearTimer = setTimeout(() => setComboSuggestions([]), 0);
+      return () => clearTimeout(clearTimer);
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.get('/inventory/recommendations/combos', {
+          params: { productIds: selectedProductIdsKey, limit: 4 },
+        });
+        if (!cancelled) {
+          setComboSuggestions(res.data?.combos || []);
+        }
+      } catch {
+        if (!cancelled) setComboSuggestions([]);
+      }
+    }, 150);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [reason, selectedProductIdsKey]);
+
+  const handleAddComboProduct = async (combo) => {
+    const product = products.find((p) => Number(p.id) === Number(combo.product_id));
+    if (!product) return;
+
+    let lots = [];
+    try {
+      const lotRes = await api.get(`/inventory/lots/${product.id}`);
+      lots = (lotRes.data?.lots || []).filter((lot) => {
+        const available = Number(lot.available_lot_stock ?? lot.current_lot_stock ?? 0);
+        if (available <= 0) return false;
+        const remainingDays = daysUntil(lot.expiry_date);
+        return lot.expiry_date == null || remainingDays >= Number(product.min_days_to_sell || 7);
+      });
+    } catch {
+      lots = [];
+    }
+
+    const price = Number(combo.unit_price || product.unit_price || 0);
+    const defaultQty = Math.min(5, Math.max(1, Number(combo.current_stock || 1)));
+    comboKeyRef.current += 1;
+    const newItem = {
+      _key: `combo-${product.id}-${comboKeyRef.current}`,
+      productId: String(product.id),
+      productName: product.name,
+      productCode: product.product_code,
+      unit: product.unit || '',
+      quantity: String(defaultQty),
+      sellingPrice: String(price),
+      totalAmount: defaultQty * price,
+      importDetailId: '',
+      lots,
+      showLots: true,
+    };
+
+    setItems((prev) => {
+      if (prev.length === 1 && !prev[0].productId) {
+        return [newItem];
+      }
+      return [...prev, newItem];
+    });
+
+    api
+      .post('/inventory/ai-feedback', {
+        feature_type: 'COMBO_EXPORT',
+        product_id: product.id,
+        scenario: 'NORMAL',
+        user_action: 'ACCEPTED',
+        recommended_value: combo.confidence_pct || 0,
+        final_value: defaultQty,
+        note: `Thêm sản phẩm gợi ý Market Basket khi xuất kho: ${product.name}`,
+      })
+      .catch(() => {});
+  };
 
   const updateItem = (index, field, value) => {
     setItems((prev) => {
@@ -755,6 +839,43 @@ export default function NewExportPage() {
               </button>
             </div>
           </div>
+
+          {reason === 'SELL' && comboSuggestions.length > 0 && (
+            <div className="mb-5 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                <Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                AI Khuyến nghị sản phẩm thường xuất kèm (Market Basket)
+              </div>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                Dựa trên lịch sử 30 ngày các đơn hàng xuất kho cùng nhau, khách mua giỏ hàng này thường lấy thêm:
+              </p>
+              <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                {comboSuggestions.map((cb) => (
+                  <div
+                    key={cb.product_id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-indigo-200/80 bg-white p-2.5 shadow-xs dark:border-indigo-800 dark:bg-slate-900"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-bold text-slate-800 dark:text-slate-100">{cb.product_name}</p>
+                      <p className="text-[10.5px] text-indigo-600 dark:text-indigo-400 font-semibold">
+                        Tin cậy {cb.confidence_pct}% • Lift {cb.lift}x
+                      </p>
+                      <p className="text-[10px] text-slate-400">
+                        Tồn: {cb.current_stock} {cb.unit} • {formatCurrency(cb.unit_price)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleAddComboProduct(cb)}
+                      className="shrink-0 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-indigo-700"
+                    >
+                      + Thêm
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="space-y-5">
             {items.map((item, index) => {

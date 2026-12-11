@@ -5,9 +5,7 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { useRouter } from 'next/navigation';
 import api from '@/lib/api';
 import {
-  LogOut, User, Shield, Mail, AlertTriangle, ShieldAlert,
-  Calendar, Clock, Eye, ArrowRight, TrendingDown,
-  Layers, ArrowDownLeft, ArrowUpRight, AlertCircle, Loader2, Sparkles, Plus, Trash2
+  Layers, ArrowDownLeft, ArrowUpRight, AlertCircle, Loader2, ArrowRight
 } from 'lucide-react';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
@@ -23,9 +21,6 @@ export default function DashboardClient() {
 
   const [mounted, setMounted] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [selectedAlertCategory, setSelectedAlertCategory] = useState(null);
-  const [disposeConfirmItem, setDisposeConfirmItem] = useState(null);
-  const [isDisposing, setIsDisposing] = useState(false);
 
   // States for metrics
   const [overview, setOverview] = useState({
@@ -106,34 +101,6 @@ export default function DashboardClient() {
   const formatCurrency = (val) =>
     new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(val || 0);
 
-  const handleDisposeClick = (item) => {
-    if (user?.role !== 'admin') {
-      alert('Chỉ Admin mới có quyền tiêu hủy lô hàng.');
-      return;
-    }
-    setDisposeConfirmItem(item);
-  };
-
-  const confirmDispose = async () => {
-    if (!disposeConfirmItem) return;
-    setIsDisposing(true);
-    try {
-      await api.post('/inventory/alerts/dispose', {
-        import_detail_id: disposeConfirmItem.lot_id,
-        product_id: disposeConfirmItem.product_id,
-        quantity: disposeConfirmItem.available_lot_stock || disposeConfirmItem.current_lot_stock
-      });
-      // Refresh list
-      await loadDashboardData();
-      setDisposeConfirmItem(null);
-      alert('Đã tiêu hủy lô hàng thành công.');
-    } catch (error) {
-      alert(error.response?.data?.error || 'Lỗi khi tiêu hủy lô hàng.');
-    } finally {
-      setIsDisposing(false);
-    }
-  };
-
   if (!user) return null;
 
   if (loading) {
@@ -189,11 +156,17 @@ export default function DashboardClient() {
         </div>
 
         {/* Card 4: Low Stock Alert */}
-        <div className="relative overflow-hidden rounded-2xl border border-slate-200/60 dark:border-slate-800/80 bg-white dark:bg-slate-900/20 p-5 shadow-sm">
+        <div
+          onClick={() => router.push('/dashboard/replenishments')}
+          className="cursor-pointer group relative overflow-hidden rounded-2xl border border-slate-200/60 dark:border-slate-800/80 bg-white dark:bg-slate-900/20 p-5 shadow-sm hover:border-rose-300 dark:hover:border-rose-900/50 transition"
+        >
           <div className="flex items-center justify-between">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-550">Cảnh báo tồn thấp</p>
               <h3 className="mt-2 text-3xl font-bold text-slate-850 dark:text-white">{alerts.low_stock_count}</h3>
+              <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                Xem AI khuyến nghị <ArrowRight className="h-3 w-3 transition-transform group-hover:translate-x-0.5" />
+              </p>
             </div>
             <div className={`flex h-11 w-11 items-center justify-center rounded-xl transition-all ${
               alerts.low_stock_count > 0 
@@ -336,10 +309,10 @@ export default function DashboardClient() {
         </div>
       )}
 
-      {/* Tables and Alerts widgets */}
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
+      {/* Tables: Recent Imports & Exports */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* Recent Imports */}
-        <div className="rounded-2xl border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-900/20 p-5 shadow-sm flex flex-col h-[400px]">
+        <div className="rounded-2xl border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-900/20 p-5 shadow-sm flex flex-col h-[380px]">
           <h3 className="mb-4 text-base font-bold text-slate-850 dark:text-white flex items-center gap-2">
             <span className="h-2 w-2 rounded-full bg-emerald-500"></span>
             Nhập kho gần đây
@@ -369,7 +342,7 @@ export default function DashboardClient() {
         </div>
 
         {/* Recent Exports */}
-        <div className="rounded-2xl border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-900/20 p-5 shadow-sm flex flex-col h-[400px]">
+        <div className="rounded-2xl border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-900/20 p-5 shadow-sm flex flex-col h-[380px]">
           <h3 className="mb-4 text-base font-bold text-slate-850 dark:text-white flex items-center gap-2">
             <span className="h-2 w-2 rounded-full bg-amber-500"></span>
             Xuất kho gần đây
@@ -400,388 +373,7 @@ export default function DashboardClient() {
             )}
           </div>
         </div>
-
-        {/* Alerts Widget */}
-        <div className="rounded-2xl border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-900/20 p-5 shadow-sm flex flex-col h-[400px]">
-          <h3 className="mb-4 text-base font-bold text-slate-850 dark:text-white flex items-center gap-2">
-            <ShieldAlert className="h-5 w-5 text-red-500 animate-pulse" />
-            Cảnh báo kho hàng
-          </h3>
-          
-          <div className="flex-1 flex flex-col gap-3">
-            {/* Tồn thấp */}
-            <div
-              onClick={() => setSelectedAlertCategory('low_stock')}
-              className="group cursor-pointer rounded-xl bg-red-50/50 dark:bg-red-950/10 p-3 border border-red-100/50 dark:border-red-950/20 hover:bg-red-50 dark:hover:bg-red-950/20 transition-all duration-200 flex items-center justify-between"
-            >
-              <div className="flex items-center gap-2.5">
-                <div className="p-1.5 bg-red-100 dark:bg-red-900/40 rounded-lg text-red-650 dark:text-red-400">
-                  <AlertTriangle className="h-4.5 w-4.5" />
-                </div>
-                <div>
-                  <p className="text-xs font-bold text-red-800 dark:text-red-400">Tồn dưới mức tối thiểu</p>
-                  <p className="text-[10px] text-slate-500 mt-0.5">{alerts.low_stock_count} sản phẩm bị hụt</p>
-                </div>
-              </div>
-              <button className="flex items-center gap-0.5 text-[10px] font-bold text-red-700 bg-white dark:bg-slate-900 border border-red-200 dark:border-red-900/50 px-2 py-1 rounded-lg opacity-80 group-hover:opacity-100 transition shadow-sm cursor-pointer">
-                <Eye className="w-3 h-3" /> Xem
-              </button>
-            </div>
-
-            {/* Sắp hết hạn (FEFO) */}
-            <div
-              onClick={() => setSelectedAlertCategory('expiring_soon')}
-              className="group cursor-pointer rounded-xl bg-amber-50/50 dark:bg-amber-955/10 p-3 border border-amber-100/50 dark:border-amber-950/20 hover:bg-amber-50 dark:hover:bg-amber-955/20 transition-all duration-200 flex items-center justify-between"
-            >
-              <div className="flex items-center gap-2.5">
-                <div className="p-1.5 bg-amber-100 dark:bg-amber-900/40 rounded-lg text-amber-650 dark:text-amber-400">
-                  <Calendar className="h-4.5 w-4.5" />
-                </div>
-                <div>
-                  <p className="text-xs font-bold text-amber-800 dark:text-amber-400">Sắp hết hạn sử dụng</p>
-                  <p className="text-[10px] text-slate-500 mt-0.5">{alerts.expiring_soon_count} lô hàng cận date</p>
-                </div>
-              </div>
-              <button className="flex items-center gap-0.5 text-[10px] font-bold text-amber-700 bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/50 px-2 py-1 rounded-lg opacity-80 group-hover:opacity-100 transition shadow-sm cursor-pointer">
-                <Eye className="w-3 h-3" /> Xem
-              </button>
-            </div>
-
-            {/* Tồn kho lâu ngày */}
-            <div
-              onClick={() => setSelectedAlertCategory('slow_moving')}
-              className="group cursor-pointer rounded-xl bg-indigo-50/50 dark:bg-indigo-950/10 p-3 border border-indigo-100/50 dark:border-indigo-950/20 hover:bg-indigo-50 dark:hover:bg-indigo-950/20 transition-all duration-200 flex items-center justify-between"
-            >
-              <div className="flex items-center gap-2.5">
-                <div className="p-1.5 bg-indigo-100 dark:bg-indigo-900/40 rounded-lg text-indigo-650 dark:text-indigo-400">
-                  <Clock className="h-4.5 w-4.5" />
-                </div>
-                <div>
-                  <p className="text-xs font-bold text-indigo-800 dark:text-indigo-400">Tồn kho lâu ngày (&gt;30d)</p>
-                  <p className="text-[10px] text-slate-500 mt-0.5">{alerts.slow_moving_count} sản phẩm luân chuyển chậm</p>
-                </div>
-              </div>
-              <button className="flex items-center gap-0.5 text-[10px] font-bold text-indigo-700 bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-900/50 px-2 py-1 rounded-lg opacity-80 group-hover:opacity-100 transition shadow-sm cursor-pointer">
-                <Eye className="w-3 h-3" /> Xem
-              </button>
-            </div>
-
-            {/* Lô hàng đã hết hạn */}
-            {alerts.expired_count > 0 && (
-              <div
-                onClick={() => setSelectedAlertCategory('expired')}
-                className="group cursor-pointer rounded-xl bg-rose-50/80 dark:bg-rose-950/20 p-3 border border-rose-200 dark:border-rose-900/80 hover:bg-rose-100 dark:hover:bg-rose-955/35 transition-all duration-200 flex items-center justify-between animate-pulse"
-              >
-                <div className="flex items-center gap-2.5">
-                  <div className="p-1.5 bg-rose-200 dark:bg-rose-900/60 rounded-lg text-rose-700 dark:text-rose-350">
-                    <TrendingDown className="h-4.5 w-4.5" />
-                  </div>
-                  <div>
-                    <p className="text-xs font-bold text-rose-800 dark:text-rose-300">Đã hết hạn sử dụng ⚠️</p>
-                    <p className="text-[10px] text-rose-600 dark:text-rose-400 font-medium">{alerts.expired_count} lô hàng cần xử lý gấp</p>
-                  </div>
-                </div>
-                <button className="flex items-center gap-0.5 text-[10px] font-bold text-rose-750 bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-900/50 px-2 py-1 rounded-lg opacity-90 group-hover:opacity-100 transition shadow-sm cursor-pointer">
-                  Xử lý
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
       </div>
-
-      {false && user?.role === 'admin' && (
-        <div className="rounded-2xl border border-indigo-200/60 dark:border-indigo-900/50 bg-indigo-50/30 dark:bg-indigo-950/10 p-5 shadow-sm flex flex-col">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-base font-bold text-slate-850 dark:text-white flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-indigo-500" />
-              Đề xuất bổ sung kho (Replenishment Suggestions)
-            </h3>
-            {alerts.low_stock_count > 0 && (
-              <button
-                onClick={() => router.push('/dashboard/imports/new')}
-                className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-indigo-700 transition cursor-pointer"
-              >
-                <Plus className="h-4 w-4" /> Tạo phiếu nhập ngay
-              </button>
-            )}
-          </div>
-          
-          <div className="flex-1">
-            {alerts.low_stock.length === 0 ? (
-              <p className="text-sm text-slate-500 py-6 text-center bg-white dark:bg-slate-900/40 rounded-xl border border-slate-200/50 dark:border-slate-800">
-                Tất cả sản phẩm đều ở mức an toàn. Chưa cần bổ sung lúc này.
-              </p>
-            ) : (
-              <div className="overflow-x-auto rounded-xl border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-900/40">
-                <table className="w-full text-left text-xs md:text-sm text-slate-600 dark:text-slate-350">
-                  <thead className="text-[11px] uppercase tracking-wider text-slate-500 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200/60 dark:border-slate-800">
-                    <tr>
-                      <th className="px-4 py-3">Mã SP</th>
-                      <th className="px-4 py-3">Sản phẩm cần nhập</th>
-                      <th className="px-4 py-3 text-right">Tồn hiện tại</th>
-                      <th className="px-4 py-3 text-right">Định mức</th>
-                      <th className="px-4 py-3 text-right text-indigo-600 dark:text-indigo-400 font-bold">Số lượng đề xuất nhập</th>
-                      <th className="px-4 py-3 text-right">Dự toán</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/60">
-                    {alerts.low_stock.map((item) => {
-                      const suggestAmount = item.shortage + Math.ceil(item.min_stock * 0.5); // Example rule: replenish shortage + 50% buffer
-                      const estCost = suggestAmount * (item.unit_price || 0);
-                      return (
-                        <tr key={item.product_id} className="hover:bg-slate-50/40 dark:hover:bg-slate-900/20">
-                          <td className="px-4 py-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">{item.product_code}</td>
-                          <td className="px-4 py-3 font-medium text-slate-700 dark:text-slate-300">{item.product_name}</td>
-                          <td className="px-4 py-3 text-right font-semibold text-red-600 dark:text-red-450">{item.current_stock}</td>
-                          <td className="px-4 py-3 text-right text-slate-500">{item.min_stock}</td>
-                          <td className="px-4 py-3 text-right font-bold text-indigo-600 bg-indigo-50/50 dark:bg-indigo-900/10">
-                            +{suggestAmount} {item.unit}
-                          </td>
-                          <td className="px-4 py-3 text-right text-slate-500 font-medium">
-                            {formatCurrency(estCost)}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Modal chi tiết cảnh báo sức khỏe kho hàng */}
-      {selectedAlertCategory && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-sm animate-fade-in">
-          <div className="w-full max-w-4xl max-h-[85vh] overflow-hidden transform rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col text-slate-800 dark:text-slate-200">
-            <div className="bg-slate-50 dark:bg-slate-950/60 px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-905 dark:text-white flex items-center gap-2">
-                {selectedAlertCategory === 'low_stock' && <AlertTriangle className="w-5 h-5 text-red-500 animate-pulse" />}
-                {selectedAlertCategory === 'expiring_soon' && <Calendar className="w-5 h-5 text-amber-500" />}
-                {selectedAlertCategory === 'slow_moving' && <Clock className="w-5 h-5 text-indigo-500" />}
-                {selectedAlertCategory === 'expired' && <TrendingDown className="w-5 h-5 text-rose-500" />}
-                
-                {selectedAlertCategory === 'low_stock' && 'Cảnh báo tồn kho dưới mức tối thiểu'}
-                {selectedAlertCategory === 'expiring_soon' && 'Cảnh báo hạn sử dụng (FEFO Optimizer)'}
-                {selectedAlertCategory === 'slow_moving' && 'Cảnh báo sản phẩm tồn kho lâu ngày (> 30 ngày)'}
-                {selectedAlertCategory === 'expired' && 'Cảnh báo lô hàng đã hết hạn sử dụng'}
-              </h3>
-              <button
-                onClick={() => setSelectedAlertCategory(null)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-white font-bold cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="p-6 overflow-y-auto flex-1 space-y-4 text-xs md:text-sm">
-              {/* LOW STOCK TABLE */}
-              {selectedAlertCategory === 'low_stock' && (
-                alerts.low_stock.length === 0 ? (
-                  <p className="text-slate-500 py-8 text-center">Tuyệt vời! Hiện không có sản phẩm nào dưới mức tối thiểu.</p>
-                ) : (
-                  <div className="overflow-x-auto rounded-xl border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-950/40">
-                    <table className="w-full text-left text-xs md:text-sm text-slate-600 dark:text-slate-350">
-                      <thead className="text-[11px] uppercase tracking-wider text-slate-500 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200/60 dark:border-slate-800">
-                        <tr>
-                          <th className="px-4 py-3">Mã sản phẩm</th>
-                          <th className="px-4 py-3">Tên sản phẩm</th>
-                          <th className="px-4 py-3 text-center">ĐVT</th>
-                          <th className="px-4 py-3 text-right">Tồn hiện tại</th>
-                          <th className="px-4 py-3 text-right">Tồn tối thiểu</th>
-                          <th className="px-4 py-3 text-right text-red-600 dark:text-red-400 font-bold">Thiếu hụt</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/60">
-                        {alerts.low_stock.map((item) => (
-                          <tr key={item.product_id} className="hover:bg-slate-50/40 dark:hover:bg-slate-900/20">
-                            <td className="px-4 py-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">{item.product_code}</td>
-                            <td className="px-4 py-3 font-medium text-slate-700 dark:text-slate-300">{item.product_name}</td>
-                            <td className="px-4 py-3 text-center text-slate-500">{item.unit}</td>
-                            <td className="px-4 py-3 text-right font-semibold text-red-650 dark:text-red-450">{item.current_stock}</td>
-                            <td className="px-4 py-3 text-right text-slate-500">{item.min_stock}</td>
-                            <td className="px-4 py-3 text-right font-bold text-red-600 bg-red-500/5 dark:bg-red-500/10">-{item.shortage}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )
-              )}
-
-              {/* EXPIRING SOON TABLE */}
-              {selectedAlertCategory === 'expiring_soon' && (
-                alerts.expiring_soon.length === 0 ? (
-                  <p className="text-slate-500 py-8 text-center">An toàn! Không có lô hàng nào sắp hết hạn trong ngưỡng cảnh báo.</p>
-                ) : (
-                  <div className="overflow-x-auto rounded-xl border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-950/40">
-                    <table className="w-full text-left text-xs md:text-sm text-slate-600 dark:text-slate-355">
-                      <thead className="text-[11px] uppercase tracking-wider text-slate-500 bg-slate-50 dark:bg-slate-955/60 border-b border-slate-200/60 dark:border-slate-800">
-                        <tr>
-                          <th className="px-4 py-3">Mã lô</th>
-                          <th className="px-4 py-3">Tên sản phẩm</th>
-                          <th className="px-4 py-3">Hạn sử dụng</th>
-                          <th className="px-4 py-3 text-right">Tồn lô</th>
-                          <th className="px-4 py-3 text-center">Trạng thái</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/60">
-                        {alerts.expiring_soon.map((item) => {
-                          const days = item.days_until_expiry;
-                          let badgeColor = "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-450 border-red-200/50";
-                          if (days > 7) badgeColor = "bg-amber-50 text-amber-700 dark:bg-amber-955/40 dark:text-amber-450 border-amber-200/50";
-
-                          return (
-                            <tr key={item.lot_id} className="hover:bg-slate-50/40 dark:hover:bg-slate-900/20">
-                              <td className="px-4 py-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">{item.batch_code || 'Chưa phân lô'}</td>
-                              <td className="px-4 py-3 font-medium text-slate-700 dark:text-slate-300">{item.product_name}</td>
-                              <td className="px-4 py-3 text-slate-600 dark:text-slate-400 font-semibold">{new Date(item.expiry_date).toLocaleDateString('vi-VN')}</td>
-                              <td className="px-4 py-3 text-right font-bold text-slate-800 dark:text-slate-250">{item.current_lot_stock} {item.unit}</td>
-                              <td className="px-4 py-3 text-center">
-                                <span className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-bold border ${badgeColor}`}>
-                                  {days === 0 ? 'Hết hạn hôm nay!' : `Còn ${days} ngày`}
-                                </span>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )
-              )}
-
-              {/* SLOW MOVING TABLE */}
-              {selectedAlertCategory === 'slow_moving' && (
-                alerts.slow_moving.length === 0 ? (
-                  <p className="text-slate-500 py-8 text-center">Tuyệt vời! Toàn bộ sản phẩm đều được luân chuyển đều đặn.</p>
-                ) : (
-                  <div className="overflow-x-auto rounded-xl border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-950/40">
-                    <table className="w-full text-left text-xs md:text-sm text-slate-600 dark:text-slate-350">
-                      <thead className="text-[11px] uppercase tracking-wider text-slate-500 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200/60 dark:border-slate-800">
-                        <tr>
-                          <th className="px-4 py-3">Mã sản phẩm</th>
-                          <th className="px-4 py-3">Tên sản phẩm</th>
-                          <th className="px-4 py-3 text-right">Tồn hiện tại</th>
-                          <th className="px-4 py-3">Ngày xuất cuối</th>
-                          <th className="px-4 py-3 text-right">Số ngày chưa xuất</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/60">
-                        {alerts.slow_moving.map((item) => (
-                          <tr key={item.product_id} className="hover:bg-slate-50/40 dark:hover:bg-slate-900/20">
-                            <td className="px-4 py-3 font-semibold text-slate-850 dark:text-slate-200 font-mono">{item.product_code}</td>
-                            <td className="px-4 py-3 font-medium text-slate-700 dark:text-slate-300">{item.product_name}</td>
-                            <td className="px-4 py-3 text-right font-bold text-slate-700 dark:text-slate-250">{item.current_stock} {item.unit}</td>
-                            <td className="px-4 py-3 text-slate-500">
-                              {item.last_export_date ? new Date(item.last_export_date).toLocaleDateString('vi-VN') : 'Chưa từng xuất'}
-                            </td>
-                            <td className="px-4 py-3 text-right font-bold text-indigo-600 bg-indigo-500/5 dark:bg-indigo-500/10">
-                              {item.days_since_last_export !== null ? `${item.days_since_last_export} ngày` : 'Chưa rõ'}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )
-              )}
-
-              {/* EXPIRED TABLE */}
-              {selectedAlertCategory === 'expired' && (
-                alerts.expired.length === 0 ? (
-                  <p className="text-slate-500 py-8 text-center">Không có lô hàng nào hết hạn sử dụng.</p>
-                ) : (
-                  <div className="overflow-x-auto rounded-xl border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-950/40">
-                    <table className="w-full text-left text-xs md:text-sm text-slate-600 dark:text-slate-350">
-                      <thead className="text-[11px] uppercase tracking-wider text-slate-500 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200/60 dark:border-slate-800">
-                        <tr>
-                          <th className="px-4 py-3">Mã lô</th>
-                          <th className="px-4 py-3">Tên sản phẩm</th>
-                          <th className="px-4 py-3">Hạn sử dụng</th>
-                          <th className="px-4 py-3 text-right">Tồn lô</th>
-                          <th className="px-4 py-3 text-center">Tình trạng</th>
-                          <th className="px-4 py-3 text-center">Thao tác</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/60">
-                        {alerts.expired.map((item) => (
-                          <tr key={item.lot_id} className="hover:bg-slate-50/40 dark:hover:bg-slate-900/20 bg-red-50/20 dark:bg-red-950/5">
-                            <td className="px-4 py-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">{item.batch_code || 'Không mã'}</td>
-                            <td className="px-4 py-3 font-medium text-slate-700 dark:text-slate-300">{item.product_name}</td>
-                            <td className="px-4 py-3 text-red-600 dark:text-red-400 font-bold">{new Date(item.expiry_date).toLocaleDateString('vi-VN')}</td>
-                            <td className="px-4 py-3 text-right font-bold text-slate-800 dark:text-slate-250">{item.current_lot_stock} {item.unit}</td>
-                            <td className="px-4 py-3 text-center">
-                              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold border bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-400 border-red-200/50">
-                                Đã quá hạn!
-                              </span>
-                            </td>
-                            <td className="px-4 py-3 text-center">
-                              <button
-                                onClick={() => handleDisposeClick(item)}
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-red-50 dark:bg-red-900/30 px-3 py-1.5 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" /> Tiêu hủy
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )
-              )}
-            </div>
-
-            <div className="px-6 py-4 bg-slate-50 dark:bg-slate-950/60 border-t border-slate-100 dark:border-slate-800 flex justify-between items-center text-xs">
-              <p className="text-slate-400">Tự động cảnh báo dựa trên quy trình xếp hàng FEFO tối ưu</p>
-              <button
-                onClick={() => setSelectedAlertCategory(null)}
-                className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg transition shadow-sm cursor-pointer"
-              >
-                Đóng
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Dispose Confirmation Modal */}
-      {disposeConfirmItem && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-sm animate-fade-in">
-          <div className="w-full max-w-md transform rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col">
-            <div className="p-6">
-              <div className="flex items-center gap-3 text-red-600 mb-4">
-                <AlertTriangle className="h-6 w-6" />
-                <h3 className="text-lg font-bold">Xác nhận tiêu hủy</h3>
-              </div>
-              <p className="text-sm text-slate-600 dark:text-slate-300">
-                Lô hàng này đã hết hạn. Bạn có chắc chắn muốn lập phiếu xuất tiêu hủy toàn bộ số tồn còn lại (<strong>{disposeConfirmItem.available_lot_stock || disposeConfirmItem.current_lot_stock} {disposeConfirmItem.unit}</strong>) không?
-              </p>
-              <p className="text-xs text-red-500 mt-2">Hành động này không thể hoàn tác.</p>
-            </div>
-            <div className="px-6 py-4 bg-slate-50 dark:bg-slate-950/60 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-3 rounded-b-2xl">
-              <button
-                onClick={() => setDisposeConfirmItem(null)}
-                disabled={isDisposing}
-                className="px-4 py-2 text-sm font-semibold text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
-              >
-                Hủy bỏ
-              </button>
-              <button
-                onClick={confirmDispose}
-                disabled={isDisposing}
-                className="px-4 py-2 text-sm font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 flex items-center gap-2 disabled:opacity-50 transition-colors"
-              >
-                {isDisposing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
-                {isDisposing ? 'Đang xử lý...' : 'Xác nhận tiêu hủy'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

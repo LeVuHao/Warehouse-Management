@@ -16,8 +16,7 @@ import {
 
 const SCENARIO_ICONS = {
   NORMAL: Sun,
-  RAIN_FLOOD: CloudRain,
-  STORM_CENTRAL: CloudLightning,
+  RAINY_SEASON: CloudRain,
   WEEKEND_PEAK: Sparkles,
 };
 
@@ -29,6 +28,7 @@ export default function DynamicForecastWidget() {
   const [riskData, setRiskData] = useState(null);
   const [runoutData, setRunoutData] = useState(null);
   const [backtestData, setBacktestData] = useState(null);
+  const [feedbackStats, setFeedbackStats] = useState(null);
   const [selectedProductId, setSelectedProductId] = useState(null);
   const [showXaiPanel, setShowXaiPanel] = useState(true);
   const [showBacktestPanel, setShowBacktestPanel] = useState(false);
@@ -55,6 +55,9 @@ export default function DynamicForecastWidget() {
       setRunoutData(forecast);
       if (backtestRes?.data?.evaluation) {
         setBacktestData(backtestRes.data.evaluation);
+      }
+      if (backtestRes?.data?.feedback_stats) {
+        setFeedbackStats(backtestRes.data.feedback_stats);
       }
       if (!targetProductId && forecast?.products?.length > 0) {
         setSelectedProductId(forecast.products[0].product_id);
@@ -117,6 +120,18 @@ export default function DynamicForecastWidget() {
     };
 
     localStorage.setItem('replenishmentDraft', JSON.stringify(draft));
+    api
+      .post('/inventory/ai-feedback', {
+        feature_type: 'REPLENISHMENT',
+        product_id: sameSupItems[0]?.product_id,
+        supplier_id: Number(primarySupId),
+        scenario: currentScenario,
+        user_action: 'ACCEPTED',
+        recommended_value: sameSupItems[0]?.suggested_qty,
+        final_value: sameSupItems[0]?.suggested_qty,
+        note: '1-Click nhập khẩn cấp 48h từ Dashboard',
+      })
+      .catch(() => {});
     router.push('/dashboard/imports/new?draft=replenishment');
   };
 
@@ -280,6 +295,19 @@ export default function DynamicForecastWidget() {
                         <span className="block text-[10px] text-slate-400 font-normal">
                           {prod.category} • {prod.unit}
                         </span>
+                        {prod.seasonal_badge && prod.seasonal_role && prod.seasonal_role !== 'NORMAL' && (
+                          <span
+                            className={`mt-1 inline-block px-1.5 py-0.5 rounded text-[9.5px] font-semibold ${
+                              prod.seasonal_role === 'DRY_STOCKPILE'
+                                ? 'bg-sky-100 text-sky-700 dark:bg-sky-900/50 dark:text-sky-300'
+                                : prod.seasonal_role === 'HUMIDITY_SENSITIVE'
+                                ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300'
+                                : 'bg-purple-100 text-purple-700 dark:bg-purple-900/50 dark:text-purple-300'
+                            }`}
+                          >
+                            {prod.seasonal_badge}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-right font-extrabold text-red-600 dark:text-red-400">
                         {prod.current_stock}
@@ -296,16 +324,21 @@ export default function DynamicForecastWidget() {
                         {prod.dynamic_rop} {prod.unit}
                       </td>
                       <td className="px-4 py-3">
-                        <div className="font-medium text-slate-700 dark:text-slate-300 truncate max-w-[150px]">
+                        <div className="font-medium text-slate-700 dark:text-slate-300 truncate max-w-[165px]">
                           {prod.supplier_name}
                         </div>
-                        <div className="text-[10px] text-slate-400 flex items-center gap-1.5 mt-0.5">
+                        <div className="text-[10px] text-slate-400 flex items-center flex-wrap gap-1.5 mt-0.5">
                           <MapPin className="w-3 h-3 text-slate-400" />
                           <span>{prod.distance_km}km</span>
                           <span>•</span>
                           <span className="font-semibold text-amber-600 dark:text-amber-400">
-                            Lead time: {prod.effective_lead_time}d
+                            LT: {prod.effective_lead_time}d
                           </span>
+                          {prod.recommended_suppliers?.[0] && (
+                            <span className="rounded bg-indigo-50 dark:bg-indigo-950/60 px-1.5 py-0.2 font-bold text-indigo-600 dark:text-indigo-300">
+                              AI: {prod.recommended_suppliers[0].total_score}/100
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="px-4 py-3 text-center">
@@ -550,7 +583,7 @@ export default function DynamicForecastWidget() {
 
             {backtestData ? (
               <div className="mt-3 space-y-2.5 text-[11px]">
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <div className="rounded-lg bg-white dark:bg-slate-900/60 p-2 text-center border border-teal-100 dark:border-teal-900/40">
                     <span className="text-[10px] text-slate-400 block">Sai số TB (MAE)</span>
                     <span className="font-extrabold text-sm text-slate-800 dark:text-white">{backtestData.mae}</span>
@@ -565,6 +598,15 @@ export default function DynamicForecastWidget() {
                     <span className="text-[10px] text-slate-400 block">Độ chính xác</span>
                     <span className="font-extrabold text-sm text-emerald-600 dark:text-emerald-400">{backtestData.accuracy_pct}%</span>
                     <span className="text-[10px] text-slate-400 block">n = {backtestData.sample_count} SP</span>
+                  </div>
+                  <div className="rounded-lg bg-white dark:bg-slate-900/60 p-2 text-center border border-indigo-100 dark:border-indigo-900/40">
+                    <span className="text-[10px] text-slate-400 block">Tin cậy AI (Feedback)</span>
+                    <span className="font-extrabold text-sm text-indigo-600 dark:text-indigo-400">
+                      {feedbackStats?.acceptance_rate_pct ?? 0}%
+                    </span>
+                    <span className="text-[10px] text-slate-400 block">
+                      {feedbackStats?.accepted_count ?? 0}/{feedbackStats?.total_interactions ?? 0} lượt nhận
+                    </span>
                   </div>
                 </div>
 

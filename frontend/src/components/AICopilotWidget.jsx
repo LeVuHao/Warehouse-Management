@@ -163,6 +163,20 @@ export default function AICopilotWidget() {
   const handleExecuteAction = (action) => {
     if (!action || !action.draftData) return;
 
+    const firstItem = action.draftData.items?.[0];
+    api
+      .post('/inventory/ai-feedback', {
+        feature_type: 'CHAT_ACTION',
+        product_id: firstItem?.productId || null,
+        supplier_id: action.draftData.supplierId ? Number(action.draftData.supplierId) : null,
+        scenario: currentScenario,
+        user_action: 'ACCEPTED',
+        recommended_value: firstItem?.quantity ? Number(firstItem.quantity) : null,
+        final_value: firstItem?.quantity ? Number(firstItem.quantity) : null,
+        note: `AI Copilot 1-Click: ${action.title}`,
+      })
+      .catch(() => {});
+
     if (action.type === 'create_import') {
       localStorage.setItem('replenishmentDraft', JSON.stringify(action.draftData));
       setIsOpen(false);
@@ -275,8 +289,8 @@ export default function AICopilotWidget() {
           {/* Radar Thời tiết & Vận tải (Điểm tin tự động 2-3 câu) */}
           <div className="border-b border-purple-500/10 bg-slate-50/90 px-3.5 py-2 text-[11px] leading-relaxed dark:bg-slate-950/50 text-slate-600 dark:text-slate-300 flex items-start gap-2 shadow-inner">
             <div className="mt-0.5 shrink-0">
-              {currentScenario === 'STORM_CENTRAL' ? (
-                <CloudRain className="h-4 w-4 text-amber-500 animate-pulse" />
+              {currentScenario === 'RAINY_SEASON' ? (
+                <CloudRain className="h-4 w-4 text-sky-500 animate-pulse" />
               ) : currentScenario === 'WEEKEND_PEAK' ? (
                 <Sparkles className="h-4 w-4 text-purple-500" />
               ) : (
