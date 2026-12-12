@@ -288,14 +288,36 @@ async function seedDemoAI() {
     }
   }
 
-  console.log('3) Seeding baseline AI Feedback Loop logs...');
+  console.log('3) Seeding 1 active IN_TRANSIT receipt (to demo HOLD_ORDER anti-duplicate) & Learned AI Feedback...');
+  const holdTarget = products.find((p) => p.product_code === 'TS003') || products[2];
+  if (holdTarget) {
+    const holdSup = holdTarget.supplier_prices[0]?.supplier_id || suppliers[0].id;
+    const holdPrice = Number(holdTarget.supplier_prices[0]?.contract_price || 85000);
+    await prisma.importReceipt.create({
+      data: {
+        receipt_code: 'PN_IN_TRANSIT_01',
+        import_date: daysFromNow(-1),
+        supplier_id: holdSup,
+        status: 'IN_TRANSIT',
+        shipping_started_at: daysFromNow(-1),
+        estimated_delivery_days: 1,
+        total_amount: 40 * holdPrice,
+        note: 'Đơn đang giao về kho (dùng kiểm chứng AI tự động HOLD_ORDER không đặt trùng)',
+        created_by: admin.id,
+        details: {
+          create: [{ product_id: holdTarget.id, quantity: 40, expected_quantity: 40, unit_price: holdPrice }],
+        },
+      },
+    });
+  }
+
   const sampleFeedback = [
-    { feature_type: 'REPLENISHMENT', product_id: products[0]?.id, supplier_id: suppliers[9]?.id, scenario: 'NORMAL', user_action: 'ACCEPTED', recommended_value: '45', final_value: '45', note: 'Thủ kho chốt đơn nhập đúng gợi ý AI', user_id: admin.id },
-    { feature_type: 'SUPPLIER_RANK', product_id: products[0]?.id, supplier_id: suppliers[2]?.id, scenario: 'RAINY_SEASON', user_action: 'ACCEPTED', recommended_value: 'NCC Nội thành (#1)', final_value: 'NCC Nội thành (#1)', note: 'Chọn NCC gần trong mùa mưa', user_id: admin.id },
-    { feature_type: 'LIQUIDATION', product_id: products[1]?.id, supplier_id: suppliers[9]?.id, scenario: 'RAINY_SEASON', user_action: 'ACCEPTED', recommended_value: 'Giảm 35%', final_value: 'Giảm 35%', note: 'Lập phiếu xả hàng FEFO', user_id: admin.id },
-    { feature_type: 'COMBO_EXPORT', product_id: products[0]?.id, supplier_id: null, scenario: 'NORMAL', user_action: 'ACCEPTED', recommended_value: 'Combo Thịt + Tương ớt', final_value: 'Combo Thịt + Tương ớt', note: 'Thêm nhanh sản phẩm đi kèm', user_id: staff.id },
-    { feature_type: 'REPLENISHMENT', product_id: products[9]?.id, supplier_id: suppliers[5]?.id, scenario: 'WEEKEND_PEAK', user_action: 'MODIFIED', recommended_value: '60', final_value: '50', note: 'Giảm nhẹ số lượng theo sức chứa kệ', user_id: admin.id },
-    { feature_type: 'LIQUIDATION', product_id: products[22]?.id, supplier_id: suppliers[6]?.id, scenario: 'RAINY_SEASON', user_action: 'ACCEPTED', recommended_value: 'Giảm 20%', final_value: 'Giảm 20%', note: 'Đẩy bán bánh dễ ẩm mùa mưa', user_id: admin.id },
+    { feature_type: 'REPLENISHMENT', product_id: products[0]?.id, supplier_id: suppliers[2]?.id, scenario: 'NORMAL', user_action: 'MODIFIED', recommended_value: '45', final_value: '45', note: 'Thủ kho đổi sang NCC nội thành giao nhanh (#2)', user_id: admin.id },
+    { feature_type: 'REPLENISHMENT', product_id: products[9]?.id, supplier_id: suppliers[2]?.id, scenario: 'RAINY_SEASON', user_action: 'MODIFIED', recommended_value: '60', final_value: '55', note: 'Chọn NCC giao nhanh nội thành và giảm nhẹ lượng nhập', user_id: admin.id },
+    { feature_type: 'REPLENISHMENT', product_id: products[16]?.id, supplier_id: suppliers[1]?.id, scenario: 'WEEKEND_PEAK', user_action: 'ACCEPTED', recommended_value: '50', final_value: '50', note: 'Chấp nhận khuyến nghị AI Top #1', user_id: admin.id },
+    { feature_type: 'LIQUIDATION', product_id: products[1]?.id, supplier_id: suppliers[9]?.id, scenario: 'RAINY_SEASON', user_action: 'ACCEPTED', recommended_value: '30', final_value: '30', note: 'Lập phiếu xuất giải phóng FEFO', user_id: admin.id },
+    { feature_type: 'SUPPLIER_RANK', product_id: products[0]?.id, supplier_id: suppliers[2]?.id, scenario: 'RAINY_SEASON', user_action: 'ACCEPTED', recommended_value: 'NCC Nội thành (#1)', final_value: 'NCC Nội thành (#1)', note: 'Ưu tiên giao nhanh 1 ngày', user_id: admin.id },
+    { feature_type: 'LIQUIDATION', product_id: products[22]?.id, supplier_id: suppliers[6]?.id, scenario: 'RAINY_SEASON', user_action: 'ACCEPTED', recommended_value: '20', final_value: '20', note: 'Đẩy xuất lô bánh dễ ẩm', user_id: admin.id },
   ];
 
   for (const fb of sampleFeedback) {

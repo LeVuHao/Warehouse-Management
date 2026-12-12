@@ -1,12 +1,9 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useDialogStore } from '@/store/useDialogStore';
 import QRScannerModal from '@/components/QRScannerModal';
-import dynamic from 'next/dynamic';
-
-const SupplierMap = dynamic(() => import('@/components/SupplierMap'), { ssr: false });
 import {
   AlertCircle,
   AlertTriangle,
@@ -19,9 +16,6 @@ import {
   Trash2,
   X,
   QrCode,
-  MapPin,
-  Loader2,
-  Sparkles,
 } from 'lucide-react';
 import api from '@/lib/api';
 
@@ -63,7 +57,6 @@ export default function NewExportPage() {
   const [reason, setReason] = useState('SELL');
   const [exportDate, setExportDate] = useState(today());
   const [customerName, setCustomerName] = useState('');
-  const [deliveryAddress, setDeliveryAddress] = useState('');
   const [supplierId, setSupplierId] = useState('');
   const [note, setNote] = useState('');
   const [items, setItems] = useState([blankItem()]);
@@ -71,63 +64,6 @@ export default function NewExportPage() {
   const [submitting, setSubmitting] = useState(false);
   const [isExpiryOpen, setIsExpiryOpen] = useState(false);
   const [isQrOpen, setIsQrOpen] = useState(false);
-  const [latitude, setLatitude] = useState(null);
-  const [longitude, setLongitude] = useState(null);
-  const [distanceKm, setDistanceKm] = useState(null);
-  const [estimatedDeliveryDays, setEstimatedDeliveryDays] = useState(null);
-  const [geocoding, setGeocoding] = useState(false);
-  const [showDeliveryMap, setShowDeliveryMap] = useState(false);
-  const [comboSuggestions, setComboSuggestions] = useState([]);
-  const comboKeyRef = useRef(0);
-
-  const handleGeocodeAddress = async () => {
-    if (!deliveryAddress || deliveryAddress.trim().length < 5) {
-      showAlert('Lỗi', 'Vui lòng điền địa chỉ đầy đủ (ít nhất 5 ký tự) trước khi định vị.');
-      return;
-    }
-
-    setGeocoding(true);
-    try {
-      const response = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(deliveryAddress)}&limit=1`
-      );
-      const data = await response.json();
-
-      if (data && data.length > 0) {
-        const lat = parseFloat(data[0].lat);
-        const lon = parseFloat(data[0].lon);
-
-        setLatitude(Number(lat.toFixed(6)));
-        setLongitude(Number(lon.toFixed(6)));
-
-        try {
-          const osrmRes = await fetch(
-            `https://router.project-osrm.org/route/v1/driving/106.660172,10.762622;${lon},${lat}`
-          );
-          const osrmData = await osrmRes.json();
-          if (osrmData.routes && osrmData.routes.length > 0) {
-            const distance = Number((osrmData.routes[0].distance / 1000).toFixed(1));
-            setDistanceKm(distance);
-            const days = Math.floor(distance / 50) + (distance % 50 > 0 ? 1 : 0) - 1;
-            setEstimatedDeliveryDays(Math.max(0, days));
-          } else {
-            setDistanceKm(0);
-            setEstimatedDeliveryDays(0);
-          }
-        } catch (e) {
-          setDistanceKm(0);
-          setEstimatedDeliveryDays(0);
-        }
-      } else {
-        showAlert('Lỗi', 'Không tìm thấy tọa độ địa lý cho địa chỉ này. Vui lòng ghim trực tiếp trên bản đồ.');
-      }
-    } catch (error) {
-      console.error('Nominatim Geocoding error:', error);
-      showAlert('Lỗi', 'Lỗi kết nối định vị. Vui lòng thử ghim trên bản đồ.');
-    } finally {
-      setGeocoding(false);
-    }
-  };
 
 
   useEffect(() => {
@@ -343,87 +279,6 @@ export default function NewExportPage() {
   };
 
   const selectedProductIds = items.map((item) => item.productId).filter(Boolean);
-  const selectedProductIdsKey = selectedProductIds.join(',');
-
-  useEffect(() => {
-    if (reason !== 'SELL' || !selectedProductIdsKey) {
-      const clearTimer = setTimeout(() => setComboSuggestions([]), 0);
-      return () => clearTimeout(clearTimer);
-    }
-
-    let cancelled = false;
-    const timer = setTimeout(async () => {
-      try {
-        const res = await api.get('/inventory/recommendations/combos', {
-          params: { productIds: selectedProductIdsKey, limit: 4 },
-        });
-        if (!cancelled) {
-          setComboSuggestions(res.data?.combos || []);
-        }
-      } catch {
-        if (!cancelled) setComboSuggestions([]);
-      }
-    }, 150);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [reason, selectedProductIdsKey]);
-
-  const handleAddComboProduct = async (combo) => {
-    const product = products.find((p) => Number(p.id) === Number(combo.product_id));
-    if (!product) return;
-
-    let lots = [];
-    try {
-      const lotRes = await api.get(`/inventory/lots/${product.id}`);
-      lots = (lotRes.data?.lots || []).filter((lot) => {
-        const available = Number(lot.available_lot_stock ?? lot.current_lot_stock ?? 0);
-        if (available <= 0) return false;
-        const remainingDays = daysUntil(lot.expiry_date);
-        return lot.expiry_date == null || remainingDays >= Number(product.min_days_to_sell || 7);
-      });
-    } catch {
-      lots = [];
-    }
-
-    const price = Number(combo.unit_price || product.unit_price || 0);
-    const defaultQty = Math.min(5, Math.max(1, Number(combo.current_stock || 1)));
-    comboKeyRef.current += 1;
-    const newItem = {
-      _key: `combo-${product.id}-${comboKeyRef.current}`,
-      productId: String(product.id),
-      productName: product.name,
-      productCode: product.product_code,
-      unit: product.unit || '',
-      quantity: String(defaultQty),
-      sellingPrice: String(price),
-      totalAmount: defaultQty * price,
-      importDetailId: '',
-      lots,
-      showLots: true,
-    };
-
-    setItems((prev) => {
-      if (prev.length === 1 && !prev[0].productId) {
-        return [newItem];
-      }
-      return [...prev, newItem];
-    });
-
-    api
-      .post('/inventory/ai-feedback', {
-        feature_type: 'COMBO_EXPORT',
-        product_id: product.id,
-        scenario: 'NORMAL',
-        user_action: 'ACCEPTED',
-        recommended_value: combo.confidence_pct || 0,
-        final_value: defaultQty,
-        note: `Thêm sản phẩm gợi ý Market Basket khi xuất kho: ${product.name}`,
-      })
-      .catch(() => {});
-  };
 
   const updateItem = (index, field, value) => {
     setItems((prev) => {
@@ -611,11 +466,11 @@ export default function NewExportPage() {
         reason,
         export_date: exportDate,
         customer_name: reason === 'SELL' ? customerName : null,
-        delivery_address: reason === 'SELL' ? deliveryAddress : null,
-        latitude: reason === 'SELL' ? latitude : null,
-        longitude: reason === 'SELL' ? longitude : null,
-        distance_km: reason === 'SELL' ? distanceKm : null,
-        estimated_delivery_days: reason === 'SELL' ? estimatedDeliveryDays : null,
+        delivery_address: null,
+        latitude: null,
+        longitude: null,
+        distance_km: null,
+        estimated_delivery_days: null,
         supplier_id: reason === 'RETURN' ? parseInt(supplierId, 10) : null,
         note,
         items: validItems.map((item) => ({
@@ -735,34 +590,7 @@ export default function NewExportPage() {
             </label>
           )}
 
-          {reason === 'SELL' && (
-            <div className="space-y-1">
-              <span className="ml-1 text-xs font-bold uppercase text-slate-500">Địa chỉ giao hàng</span>
-              <div className="flex gap-2">
-                <input
-                  value={deliveryAddress}
-                  onChange={(event) => setDeliveryAddress(event.target.value)}
-                  placeholder="Nhập địa chỉ giao hàng..."
-                  className="w-full rounded-xl border border-slate-300 px-4 py-3 outline-none focus:border-cyan-500 focus:ring-2 focus:ring-cyan-200 dark:border-slate-700 dark:bg-slate-950"
-                />
-                <button
-                  type="button"
-                  onClick={handleGeocodeAddress}
-                  disabled={geocoding}
-                  className="flex shrink-0 items-center justify-center gap-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-4 py-3 text-sm font-semibold text-slate-700 dark:text-white border border-slate-200 dark:border-slate-700 disabled:opacity-50 transition-colors"
-                >
-                  {geocoding ? (
-                    <Loader2 className="h-5 w-5 animate-spin" />
-                  ) : (
-                    <MapPin className="h-5 w-5 text-indigo-500 dark:text-indigo-400" />
-                  )}
-                  Định vị
-                </button>
-              </div>
-            </div>
-          )}
-
-          <label className={`space-y-1 ${reason === 'SELL' ? '' : 'md:col-span-2'}`}>
+          <label className="space-y-1 md:col-span-2">
             <span className="ml-1 text-xs font-bold uppercase text-slate-500">Ghi chú phiếu xuất</span>
             <input
               value={note}
@@ -773,52 +601,10 @@ export default function NewExportPage() {
           </label>
         </section>
 
-        {reason === 'SELL' && (
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <MapPin className="h-5 w-5 text-indigo-500" />
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  Định vị & Tuyến giao hàng (Tùy chọn)
-                </h2>
-                {distanceKm !== null && (
-                  <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-50 px-2.5 py-1 rounded-lg dark:bg-emerald-950/30">
-                    Cự ly: {distanceKm} km — Dự kiến: {estimatedDeliveryDays === 0 ? 'Trong ngày' : `${estimatedDeliveryDays} ngày`}
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowDeliveryMap((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition"
-              >
-                {showDeliveryMap ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-                {showDeliveryMap ? 'Thu gọn bản đồ' : 'Mở bản đồ chọn điểm giao'}
-              </button>
-            </div>
-            {showDeliveryMap && (
-              <div className="mt-4 h-[360px] w-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 relative z-0">
-                <SupplierMap
-                  mode="select"
-                  selectedLat={latitude || 10.762622}
-                  selectedLng={longitude || 106.660172}
-                  onPositionSelected={(lat, lng, distance) => {
-                    setLatitude(lat);
-                    setLongitude(lng);
-                    setDistanceKm(distance);
-                    const days = Math.floor(distance / 50) + (distance % 50 > 0 ? 1 : 0) - 1;
-                    setEstimatedDeliveryDays(Math.max(0, days));
-                  }}
-                />
-              </div>
-            )}
-          </section>
-        )}
-
         <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-              {reason === 'SELL' ? 'Chi tiết sản phẩm xuất bán' : 'Chi tiết sản phẩm trả NCC'}
+              {reason === 'SELL' ? 'Chi tiết sản phẩm xuất kho (FEFO)' : 'Chi tiết sản phẩm trả NCC'}
             </h2>
             <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
               <button
@@ -839,43 +625,6 @@ export default function NewExportPage() {
               </button>
             </div>
           </div>
-
-          {reason === 'SELL' && comboSuggestions.length > 0 && (
-            <div className="mb-5 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 dark:border-indigo-900/50 dark:bg-indigo-950/20">
-              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
-                <Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                AI Khuyến nghị sản phẩm thường xuất kèm (Market Basket)
-              </div>
-              <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                Dựa trên lịch sử 30 ngày các đơn hàng xuất kho cùng nhau, khách mua giỏ hàng này thường lấy thêm:
-              </p>
-              <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                {comboSuggestions.map((cb) => (
-                  <div
-                    key={cb.product_id}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-indigo-200/80 bg-white p-2.5 shadow-xs dark:border-indigo-800 dark:bg-slate-900"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-bold text-slate-800 dark:text-slate-100">{cb.product_name}</p>
-                      <p className="text-[10.5px] text-indigo-600 dark:text-indigo-400 font-semibold">
-                        Tin cậy {cb.confidence_pct}% • Lift {cb.lift}x
-                      </p>
-                      <p className="text-[10px] text-slate-400">
-                        Tồn: {cb.current_stock} {cb.unit} • {formatCurrency(cb.unit_price)}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleAddComboProduct(cb)}
-                      className="shrink-0 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-indigo-700"
-                    >
-                      + Thêm
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
 
           <div className="space-y-5">
             {items.map((item, index) => {

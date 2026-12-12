@@ -29,6 +29,10 @@ export default function DynamicForecastWidget() {
   const [runoutData, setRunoutData] = useState(null);
   const [backtestData, setBacktestData] = useState(null);
   const [feedbackStats, setFeedbackStats] = useState(null);
+  const [learnedProfile, setLearnedProfile] = useState(null);
+  const [autoLogs, setAutoLogs] = useState([]);
+  const [autoRunning, setAutoRunning] = useState(false);
+  const [autoResultMsg, setAutoResultMsg] = useState('');
   const [selectedProductId, setSelectedProductId] = useState(null);
   const [showXaiPanel, setShowXaiPanel] = useState(true);
   const [showBacktestPanel, setShowBacktestPanel] = useState(false);
@@ -36,7 +40,7 @@ export default function DynamicForecastWidget() {
   const loadForecastData = useCallback(async (scenarioKey, targetProductId = null) => {
     setLoading(true);
     try {
-      const [riskRes, runoutRes, backtestRes] = await Promise.all([
+      const [riskRes, runoutRes, backtestRes, autoRes] = await Promise.all([
         api.get('/inventory/forecast/risk-48h', {
           params: { scenario: scenarioKey },
         }),
@@ -48,6 +52,7 @@ export default function DynamicForecastWidget() {
           },
         }),
         api.get('/inventory/forecast/backtest').catch(() => ({ data: null })),
+        api.get('/inventory/ai-autonomous/logs').catch(() => ({ data: null })),
       ]);
 
       setRiskData(riskRes.data || null);
@@ -59,6 +64,12 @@ export default function DynamicForecastWidget() {
       if (backtestRes?.data?.feedback_stats) {
         setFeedbackStats(backtestRes.data.feedback_stats);
       }
+      if (backtestRes?.data?.learned_profile) {
+        setLearnedProfile(backtestRes.data.learned_profile);
+      }
+      if (autoRes?.data?.autonomous_receipts) {
+        setAutoLogs(autoRes.data.autonomous_receipts);
+      }
       if (!targetProductId && forecast?.products?.length > 0) {
         setSelectedProductId(forecast.products[0].product_id);
       }
@@ -68,6 +79,26 @@ export default function DynamicForecastWidget() {
       setLoading(false);
     }
   }, []);
+
+  const handleRunAutonomous = async () => {
+    setAutoRunning(true);
+    setAutoResultMsg('');
+    try {
+      const res = await api.post('/inventory/ai-autonomous/run', { scenario: currentScenario });
+      const count = res.data?.executed_count || 0;
+      const holdCount = res.data?.hold_decisions?.length || 0;
+      setAutoResultMsg(
+        count > 0
+          ? `AI đã tự động lập ${count} phiếu nhập khẩn cấp (IN_TRANSIT) và tự hoãn ${holdCount} mặt hàng đã đủ tồn đang về.`
+          : `Chưa có phiếu mới cần tự đặt thêm (đã kiểm tra chống trùng đơn; tự hoãn ${holdCount} mặt hàng).`
+      );
+      await loadForecastData(currentScenario, selectedProductId);
+    } catch (err) {
+      setAutoResultMsg(err.response?.data?.error || 'Chỉ Admin mới có quyền kích hoạt AI tự động đặt hàng.');
+    } finally {
+      setAutoRunning(false);
+    }
+  };
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -637,6 +668,61 @@ export default function DynamicForecastWidget() {
               </div>
             ) : (
               <p className="mt-2 text-[11px] text-slate-500">Chưa có đủ dữ liệu xuất kho 30 ngày để chạy kiểm thử Backtest.</p>
+            )}
+          </div>
+
+          {/* Chính sách AI Tự ra Quyết định & Hồ sơ Học tập */}
+          <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/50 bg-indigo-50/40 dark:bg-indigo-950/20 p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-2 text-xs font-bold text-indigo-900 dark:text-indigo-200">
+                <Cpu className="w-4 h-4 text-indigo-600" />
+                AI Tự Ra Quyết Định & Trọng Số Đã Học
+              </span>
+              <button
+                type="button"
+                onClick={handleRunAutonomous}
+                disabled={autoRunning}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 px-3 py-1.5 text-[11px] font-bold text-white shadow-xs transition disabled:opacity-60 cursor-pointer"
+              >
+                {autoRunning ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                {autoRunning ? 'Đang xử lý...' : 'Kích hoạt AI Tự quyết định'}
+              </button>
+            </div>
+
+            {learnedProfile && (
+              <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                🧠 <strong>Hồ sơ kho:</strong> {learnedProfile.learned_summary}
+              </p>
+            )}
+
+            {autoResultMsg && (
+              <p className="rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-2.5 py-1.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-300">
+                {autoResultMsg}
+              </p>
+            )}
+
+            {autoLogs.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
+                  Phiếu nhập AI đã tự khởi tạo gần đây:
+                </p>
+                {autoLogs.slice(0, 3).map((rec) => (
+                  <div
+                    key={rec.id}
+                    onClick={() => router.push(`/dashboard/imports/${rec.id}`)}
+                    className="flex items-center justify-between rounded-lg border border-indigo-100 dark:border-indigo-900/40 bg-white dark:bg-slate-900/70 px-2.5 py-1.5 text-[11px] cursor-pointer hover:border-indigo-400 transition"
+                  >
+                    <div>
+                      <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{rec.receipt_code}</span>
+                      <span className="mx-1.5 text-slate-400">•</span>
+                      <span className="font-medium text-slate-700 dark:text-slate-200">{rec.supplier_name}</span>
+                    </div>
+                    <span className="rounded bg-amber-100 dark:bg-amber-900/50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                      {rec.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </div>

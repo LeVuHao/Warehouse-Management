@@ -385,48 +385,47 @@ async function processChatMessage({ message, history = [], user = {}, scenario =
     ]);
 
   const actions = await buildValidActions(riskAnalysis, expiringLots, externalContext);
+  const learnedProfile = riskAnalysis.learned_profile || {};
+  const autoItems = (riskAnalysis.all_products || []).filter((p) => p.decision_mode === 'AUTO_ORDER');
+  const holdItems = (riskAnalysis.all_products || []).filter((p) => p.decision_mode === 'HOLD_ORDER');
 
-  // 1. Thử gọi Gemini AI với Context Grounding đầy đủ
+  // 1. Thử gọi Gemini AI cá nhân hóa theo Hồ sơ đã học & Quy tắc trọng tâm Kho
   if (process.env.GEMINI_API_KEY) {
     try {
       const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash' });
 
       const systemPrompt = `
-Bạn là Trợ lý AI Khuyến nghị Thông minh cho Kho hàng Siêu thị (WMS Smart Recommender Copilot) tại Việt Nam.
-Bạn kết hợp dữ liệu thực tế từ PostgreSQL với 4 động cơ AI: (1) Dự báo nhu cầu WMA+Trend & Dynamic ROP, (2) Chấm điểm xếp hạng Nhà cung cấp đa tiêu chí [0..100], (3) Giám sát hạn dùng FEFO & Ghép Combo xả hàng, (4) Thích ứng mùa vụ (đồ khô tích trữ vs hàng nhạy độ ẩm).
+Bạn là Trợ lý AI Điều phối Kho hàng (Smart WMS Inventory Copilot).
+PHẠM VI NGHIÊM NGẶT: Chỉ tư vấn nghiệp vụ Quản lý Kho (nhập bổ sung, chọn nhà cung cấp, mua nhiều hay ít, hàng đang về, sức chứa kệ, hạn dùng FEFO, tự ra quyết định). KHÔNG tư vấn chiến lược bán hàng lẻ hay upsell giỏ hàng khách.
 
---- THÔNG TIN KHO THỜI GIAN THỰC TỪ DATABASE ---
-- Tổng mặt hàng: ${overview.total_products} SP | Nhà cung cấp: ${overview.total_suppliers} NCC
-- Số SP tồn thấp: ${overview.low_stock_count} SP | Top nguy cơ thiếu hàng 48h: ${riskAnalysis.top_48h_risk.length} SP
-- Top 48h nguy cơ kèm NCC khuyến nghị #1: ${JSON.stringify(
+--- HỒ SƠ ĐÃ HỌC & CÁ NHÂN HÓA KHO ---
+- Xu hướng thủ kho đã học: ${learnedProfile.learned_summary || 'Mặc định cân bằng'}
+- Mặt hàng đủ điều kiện AI Tự động đặt hàng (AUTO_ORDER): ${autoItems.length} SP (${autoItems.map((p) => p.product_code).join(', ') || 'Không'})
+- Mặt hàng AI Tự quyết định hoãn mua (HOLD_ORDER): ${holdItems.length} SP (${holdItems.map((p) => `${p.product_code}: ${p.decision_reason}`).slice(0, 3).join(' | ') || 'Không'})
+
+--- DỮ LIỆU KHO THỜI GIAN THỰC ---
+- Tổng danh mục: ${overview.total_products} SP | ${overview.total_suppliers} NCC | Tồn thấp: ${overview.low_stock_count} SP
+- Top 48h nguy cơ kèm tồn đang về & NCC tối ưu: ${JSON.stringify(
         riskAnalysis.top_48h_risk.slice(0, 4).map((p) => ({
           name: p.product_name,
           stock: p.current_stock,
+          incoming: p.incoming_stock,
           rop: p.dynamic_rop,
           dts: p.days_to_stockout,
-          seasonal_role: p.seasonal_badge,
+          stance: p.quantity_stance_label,
+          decision: p.decision_label,
           best_supplier: p.supplier_name,
           supplier_score: p.recommended_suppliers?.[0]?.total_score || null,
-          supplier_reason: p.recommended_suppliers?.[0]?.reason_tag || null,
         }))
       )}
-- Số lô hàng cận hạn (30 ngày): ${expiringLots.length} lô
-- Danh sách lô sắp hết hạn: ${JSON.stringify(expiringLots.slice(0, 5))}
-- Kết quả tra cứu sản phẩm liên quan trong câu hỏi: ${JSON.stringify(searchResults.slice(0, 4))}
-- Đánh giá Backtesting (7d): MAE=${backtest.mae}, MAPE=${backtest.mape_pct}%, Độ chính xác=${backtest.accuracy_pct}% (n=${backtest.sample_count})
-- Tỷ lệ chấp nhận khuyến nghị AI (Human Feedback): ${feedbackStats.acceptance_rate_pct}% (${feedbackStats.accepted_count}/${feedbackStats.total_interactions} lượt)
+- Lô cận hạn (30 ngày): ${JSON.stringify(expiringLots.slice(0, 5))}
+- Kết quả tra cứu SP: ${JSON.stringify(searchResults.slice(0, 4))}
+- Backtesting 7d: MAE=${backtest.mae}, MAPE=${backtest.mape_pct}%, Chính xác=${backtest.accuracy_pct}% | Feedback Acceptance=${feedbackStats.acceptance_rate_pct}%
 
---- TRI THỨC BỐI CẢNH MÙA VỤ & NGOẠI CẢNH ---
-- Hôm nay: ${externalContext.day_name} (${externalContext.current_time})
-- Kịch bản đang kích hoạt: ${externalContext.scenario_title} (${externalContext.seasonal_factors})
-- Điểm tin thời tiết & bảo quản: ${externalContext.weather_briefing}
-- Tuyến đường cung ứng: ${JSON.stringify(externalContext.corridors)}
+--- NGỮ CẢNH MÙA VỤ ---
+- Kịch bản: ${externalContext.scenario_title} | ${externalContext.weather_briefing}
 
-Yêu cầu trả lời:
-1. Trả lời trực tiếp, rõ ràng, thân thiện bằng tiếng Việt.
-2. Chỉ dẫn chứng số liệu thật từ context ở trên (tên SP, tồn kho, mã lô batch_code, hạn dùng, điểm chấm NCC, vị trí kệ). Tuyệt đối không bịa số liệu.
-3. Nếu đang bật Mùa mưa & Độ ẩm cao, hãy tách bạch khuyên nhập dự phòng nhóm đồ khô (+20%) và khuyên đẩy bán/giảm giá nhẹ nhóm bánh kẹo/tươi sống nhạy ẩm; luôn lồng ghép 1–2 câu nhận định ngắn (${externalContext.weather_briefing}).
-4. Trình bày bằng Markdown rõ ràng, dễ đọc.
+Yêu cầu trả lời ngắn gọn, súc tích bằng tiếng Việt (Markdown), chỉ dẫn chứng số liệu thật từ context trên.
 `;
 
       const chat = model.startChat({
@@ -532,7 +531,7 @@ Yêu cầu trả lời:
         `🚛 **Tình hình các tuyến cung ứng:**\n${corridorInfo}\n\n` +
         `💡 **Chiến lược AI phân tách 2 nhóm hàng:**\n` +
         `1. **Nhóm Đồ khô & Tích trữ** (mì gói, gạo ST25, dầu ăn, gia vị): Dự phòng nhẹ **+20%** tránh thiếu hàng mùa mưa.\n` +
-        `2. **Nhóm Nhạy độ ẩm & Tươi sống** (rau củ, bánh quy, đường, hàng cận date): Nhắc đẩy bán / giảm giá nhẹ **10–15%** hoặc ghép Combo xả hàng FEFO.\n` +
+        `2. **Nhóm Nhạy độ ẩm & Date ngắn** (rau củ, bánh quy, đường): Nhập ít (chu kỳ 5 ngày) và ưu tiên xuất FEFO / trả NCC sớm.\n` +
         `3. Bấm nút 1-Click bên dưới để lập phiếu nhập theo NCC có điểm AI cao nhất.`,
       engine_used: 'rule-based-fallback',
       actions,

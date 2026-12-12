@@ -30,19 +30,16 @@ export default function AboutPage() {
           <h2 className="text-xl font-semibold">Luồng xử lý Hệ thống Thông minh (Input ➔ Algo/AI ➔ Output)</h2>
           <ul className="list-disc space-y-2 pl-6 text-slate-600 dark:text-slate-400">
             <li>
-              <strong>Đầu vào (Input):</strong> Lịch sử xuất/nhập kho 30 ngày (PostgreSQL), số lượng tồn từng lô, ngày hết hạn, khoảng cách địa lý nhà cung cấp (km), và Bộ giả lập ngữ cảnh ngoại cảnh (Mưa ngập, Bão lũ, Cuối tuần).
+              <strong>Đầu vào (Input):</strong> Lịch sử xuất/nhập kho 30 ngày (PostgreSQL), tồn đang về (IN_TRANSIT), sức chứa trống từng kệ hàng, tỷ lệ QC nhà cung cấp, hạn dùng FEFO và ngữ cảnh mùa vụ (Ngày thường, Mùa mưa & Độ ẩm cao, Cao điểm Cuối tuần).
             </li>
             <li>
-              <strong>Tầng Thuật toán Định lượng:</strong> Trung bình trượt có trọng số (<strong>WMA</strong>) kết hợp xu hướng (<strong>Trend</strong>), Điểm đặt hàng lại động (<strong>ROP Dynamic</strong>), và Chỉ số rủi ro hết hạn (<strong>ExpiryRiskIndex</strong>).
+              <strong>Tầng Thuật toán Kho & Học từ Phản hồi:</strong> Trung bình trượt có trọng số (<strong>WMA + Trend</strong>), Điểm đặt hàng lại động (<strong>ROP Dynamic</strong>), Xếp hạng NCC Đa tiêu chí (<strong>Learned Weights</strong>) và Chỉ số rủi ro hết hạn (<strong>ExpiryRiskIndex</strong>).
             </li>
             <li>
-              <strong>Tầng AI & Chịu lỗi (Fault-Tolerant AI):</strong> Mô hình ngôn ngữ lớn <strong>Gemini 2.0 Flash</strong> với kỹ thuật Grounding dữ liệu thật, đi kèm <strong>Rule-based Fallback Engine</strong> đảm bảo vận hành liên tục 100% khi mất mạng hoặc hết quota.
+              <strong>Tầng AI Cá nhân hóa & Chịu lỗi:</strong> Mô hình <strong>Gemini 2.0 Flash</strong> tiêm trực tiếp hồ sơ đã học của kho, đi kèm <strong>Rule-based Fallback Engine</strong> đảm bảo vận hành liên tục khi mất mạng hoặc hết quota.
             </li>
             <li>
-              <strong>Đánh giá Mô hình (Backtesting):</strong> Tự động chia tập Train (23 ngày trước) và tập Test (7 ngày cuối) để đo lường sai số <strong>MAE, RMSE, MAPE (%)</strong>.
-            </li>
-            <li>
-              <strong>Đầu ra (Output & Feedback Loop):</strong> Bảng cảnh báo đứt gãy 48h, biểu đồ dự phóng cạn kho 14 ngày, kịch bản xả hàng chiết khấu và cơ chế tạo phiếu nhập/xuất <strong>1-Click Action</strong>.
+              <strong>Chính sách Tự ra Quyết định & Đánh giá:</strong> Phân 3 mức hành động tự động (<strong>AUTO_ORDER</strong>, <strong>HOLD_ORDER</strong>, <strong>SUGGEST_APPROVAL</strong>), kiểm chứng sai số bằng <strong>Backtesting (MAE, RMSE, MAPE)</strong> và lưu vết <strong>Feedback Loop</strong>.
             </li>
           </ul>
         </section>

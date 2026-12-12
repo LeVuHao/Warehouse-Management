@@ -8,10 +8,14 @@ const {
   getSeasonalProductRole,
   getProductWeightedVelocityMap,
   getSupplierQualityMap,
+  getIncomingStockMap,
+  getZoneShelfCapacityMap,
+  learnWarehousePreferences,
   rankSuppliersForProduct,
-  getComboRecommendations,
+  evaluateAutonomousDecision,
   computeExpiryRiskIndex,
   calculateDynamicInventoryRisk,
+  executeAutonomousReplenishments,
   generateRunoutForecast,
   evaluateForecastModel,
   recordAiFeedback,
@@ -453,18 +457,10 @@ exports.getAiLiquidationAdvice = async (req, res) => {
       return res.json({ advice: [], ai_engine: 'rule-based-fallback', message: 'Chưa có lô hàng nào ở mức nguy cơ CRITICAL hoặc HIGH.' });
     }
 
-    // Bổ sung gợi ý Combo bán kèm (Market Basket Co-occurrence) cho từng lô cận hạn
-    const enrichedLots = await Promise.all(
-      enrichedLotsRaw.map(async (lot) => {
-        const combos = await getComboRecommendations({ productIds: [lot.product_id], limit: 2, prismaInstance: prisma }).catch(() => []);
-        return { ...lot, combo_recommendations: combos };
-      })
-    );
-
-    const advice = await getExpiryLiquidationAdvice(enrichedLots);
+    const advice = await getExpiryLiquidationAdvice(enrichedLotsRaw);
     return res.json({
       generated_at: new Date().toISOString(),
-      total_lots: enrichedLots.length,
+      total_lots: enrichedLotsRaw.length,
       ai_engine: advice[0]?.ai_engine || 'rule-based-fallback',
       advice,
     });
@@ -687,9 +683,10 @@ exports.getReplenishmentSuggestions = async (req, res) => {
       return res.json({ suggestions: [], total_suppliers: 0, total_items: 0, scenario: scenarioCfg.key });
     }
 
-    const [fallbackSupplier, qualityMap] = await Promise.all([
+    const [fallbackSupplier, qualityMap, learnedPrefs] = await Promise.all([
       prisma.supplier.findFirst({ where: { is_active: true }, orderBy: { name: 'asc' } }),
       getSupplierQualityMap(prisma),
+      learnWarehousePreferences(prisma),
     ]);
     const suggestionsBySupplier = new Map();
 
@@ -700,7 +697,7 @@ exports.getReplenishmentSuggestions = async (req, res) => {
         orderBy: { contract_price: 'asc' },
       });
 
-      const ranked = rankSuppliersForProduct(links, qualityMap, scenarioCfg, Number(product.current_stock) === 0);
+      const ranked = rankSuppliersForProduct(links, qualityMap, scenarioCfg, Number(product.current_stock) === 0, learnedPrefs);
       const topSup = ranked[0];
       const supplier = topSup
         ? { id: topSup.supplier_id, name: topSup.supplier_name, phone: topSup.supplier_phone }
@@ -915,53 +912,36 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
 
     const productIds = lowStockRows.map((r) => Number(r.product_id));
 
-    // 2. Lấy tốc độ xuất kho theo Thuật toán WMA + Trend (30 ngày) & Chất lượng QC NCC
-    const [velocityMap, qualityMap] = await Promise.all([
+    // 2. Lấy tốc độ xuất WMA, QC NCC, Tồn đang về, Sức chứa kệ & Hồ sơ học tập của Kho
+    const [
+      velocityMap,
+      qualityMap,
+      incomingMap,
+      zoneCapMap,
+      learnedPrefs,
+      supplierPrices,
+      recentImports,
+      defaultActiveSupplier,
+    ] = await Promise.all([
       getProductWeightedVelocityMap(prisma),
       getSupplierQualityMap(prisma),
+      getIncomingStockMap(prisma),
+      getZoneShelfCapacityMap(prisma),
+      learnWarehousePreferences(prisma),
+      prisma.supplierProductPrice.findMany({
+        where: { product_id: { in: productIds }, supplier: { is_active: true } },
+        include: { supplier: true },
+        orderBy: { contract_price: 'asc' },
+      }),
+      prisma.importDetail.findMany({
+        where: { product_id: { in: productIds }, import_receipt: { status: 'COMPLETED' } },
+        include: { import_receipt: { include: { supplier: true } } },
+        orderBy: { import_receipt: { import_date: 'desc' } },
+        take: 50,
+      }),
+      prisma.supplier.findFirst({ where: { is_active: true }, orderBy: { id: 'asc' } }),
     ]);
 
-    // 3. Lấy bảng giá hợp đồng nhà cung cấp
-    const supplierPrices = await prisma.supplierProductPrice.findMany({
-      where: {
-        product_id: { in: productIds },
-        supplier: { is_active: true },
-      },
-      include: {
-        supplier: true,
-      },
-      orderBy: {
-        contract_price: 'asc',
-      },
-    });
-
-    // 4. Lấy lịch sử nhập gần nhất để dự phòng
-    const recentImports = await prisma.importDetail.findMany({
-      where: {
-        product_id: { in: productIds },
-        import_receipt: { status: 'COMPLETED' },
-      },
-      include: {
-        import_receipt: {
-          include: {
-            supplier: true,
-          },
-        },
-      },
-      orderBy: {
-        import_receipt: {
-          import_date: 'desc',
-        },
-      },
-      take: 50,
-    });
-
-    const defaultActiveSupplier = await prisma.supplier.findFirst({
-      where: { is_active: true },
-      orderBy: { id: 'asc' },
-    });
-
-    // 5. Xác định bối cảnh Mùa vụ nhẹ nhàng & Chu kỳ ngày trong tuần
     const rawScenario = req.query.scenario || req.headers['x-scenario'] || 'NORMAL';
     const scenarioCfg = resolveScenarioConfig(rawScenario);
     const isRainySeason = scenarioCfg.key === 'RAINY_SEASON';
@@ -972,7 +952,7 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
     const dayNames = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
     const currentDayName = dayNames[dayOfWeek];
 
-    // 6. Tính toán các chỉ số Chuỗi cung ứng + Multi-Criteria Supplier Recommender + XAI Trace
+    // 6. Tính toán các chỉ số Kho + Học tập + Tự ra quyết định + XAI Trace
     const enrichedProducts = lowStockRows.map((row) => {
       const pId = Number(row.product_id);
       const currentStock = Math.max(0, Number(row.current_stock || 0));
@@ -980,13 +960,17 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
       const shortage = Math.max(0, minStock - currentStock);
       const seasonal = getSeasonalProductRole(row);
 
+      const incomingInfo = incomingMap.get(pId) || { qty: 0, receipts: [] };
+      const incomingStock = incomingInfo.qty;
+      const zoneCap = zoneCapMap.get(row.category || 'Chung');
+      const shelfFreeCapacity = zoneCap ? zoneCap.free : null;
+
       const velStats = velocityMap.get(pId);
       const hasHistory = Boolean(velStats && velStats.wmaVelocity > 0);
       const baseVelocity = hasHistory
         ? velStats.wmaVelocity
         : Number(Math.max(1, minStock / 10).toFixed(1));
 
-      // Điều chỉnh nhu cầu theo mùa mưa (tích trữ đồ khô / cẩn trọng đồ nhạy ẩm) hoặc cuối tuần
       const isFreshOrBeverage = row.category === 'Thực phẩm tươi sống' || row.category === 'Đồ uống và bánh kẹo';
       let demandMultiplier = 1.0;
       if (isRainySeason) {
@@ -998,7 +982,7 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
 
       const candidateLinks = supplierPrices.filter((sp) => sp.product_id === pId);
       const isUrgentNeed = currentStock === 0 || (forecastVelocity > 0 && currentStock / forecastVelocity <= 2.5);
-      const rankedSuppliers = rankSuppliersForProduct(candidateLinks, qualityMap, scenarioCfg, isUrgentNeed);
+      const rankedSuppliers = rankSuppliersForProduct(candidateLinks, qualityMap, scenarioCfg, isUrgentNeed, learnedPrefs);
 
       const topSup = rankedSuppliers[0];
       const recentImport = recentImports.find((imp) => imp.product_id === pId);
@@ -1016,11 +1000,28 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
       const runoutDays = forecastVelocity > 0 ? Number((currentStock / forecastVelocity).toFixed(1)) : 999;
 
       const coverDays = isRainySeason && seasonal.role === 'HUMIDITY_SENSITIVE' ? 5 : (isRainySeason && seasonal.role === 'DRY_STOCKPILE' ? 14 : 10);
-      const suggestedQty = Math.max(
-        shortage,
-        reorderPoint - currentStock,
-        Math.ceil(forecastVelocity * coverDays)
+      const rawNeeded = Math.max(
+        0,
+        reorderPoint - (currentStock + incomingStock) + Math.ceil(forecastVelocity * coverDays)
       );
+      const biasedQty = Math.round(rawNeeded * (learnedPrefs?.order_qty_bias || 1.0));
+      const suggestedQty = shelfFreeCapacity !== null && shelfFreeCapacity > 0
+        ? Math.min(biasedQty, Math.max(0, shelfFreeCapacity))
+        : biasedQty;
+
+      const autoEval = evaluateAutonomousDecision({
+        currentStock,
+        incomingStock,
+        dynamicROP: reorderPoint,
+        daysToStockout: runoutDays,
+        bestSup: topSup || { total_score: 75, supplier_name: supplierName },
+        seasonal,
+        shelfFreeCapacity,
+        dailyDemandAdj: forecastVelocity,
+        trendFactor: velStats?.trendFactor || 1.0,
+        suggestedQty,
+        isBelowROP: currentStock <= reorderPoint,
+      });
 
       let priority = 'medium';
       if (currentStock === 0 || runoutDays <= leadTimeDays) {
@@ -1033,7 +1034,7 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
       if (isRainySeason) {
         surgeNote = ` [${seasonal.badge}] ${seasonal.rainyAdvice}`;
       } else if (isWeekendScenario && isFreshOrBeverage) {
-        surgeNote = ` Cao điểm cuối tuần (${currentDayName}): sức mua dự kiến tăng x${demandMultiplier}.`;
+        surgeNote = ` Cao điểm cuối tuần (${currentDayName}): tốc độ xuất tăng x${demandMultiplier}.`;
       }
 
       return {
@@ -1043,6 +1044,9 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
         unit: row.unit || 'cái',
         category: row.category || 'Hàng hóa',
         current_stock: currentStock,
+        incoming_stock: incomingStock,
+        incoming_receipts: incomingInfo.receipts,
+        shelf_free_capacity: shelfFreeCapacity,
         min_stock: minStock,
         shortage,
         daily_velocity: forecastVelocity,
@@ -1052,7 +1056,7 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
         lead_time_days: leadTimeDays,
         safety_stock: safetyStock,
         reorder_point: reorderPoint,
-        suggested_qty: suggestedQty,
+        suggested_qty: autoEval.decision_mode === 'HOLD_ORDER' ? 0 : suggestedQty,
         supplier_id: supplierId,
         supplier_name: supplierName,
         estimated_price: contractPrice,
@@ -1060,10 +1064,17 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
         seasonal_role: seasonal.role,
         seasonal_badge: seasonal.badge,
         seasonal_advice: seasonal.rainyAdvice,
+        decision_mode: autoEval.decision_mode,
+        decision_label: autoEval.decision_label,
+        quantity_stance: autoEval.quantity_stance,
+        quantity_stance_label: autoEval.quantity_stance_label,
+        decision_reason: autoEval.decision_reason,
         priority,
         xai_trace: {
           inputs: {
             current_stock: currentStock,
+            incoming_stock: incomingStock,
+            shelf_free_capacity: shelfFreeCapacity,
             min_stock: minStock,
             export_30d_total: velStats?.totalQty30 || 0,
             distance_km: distanceKm,
@@ -1075,23 +1086,24 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
               ? `WMA(30d) = (0.5×${velStats.avg7} + 0.3×${velStats.avg8_15} + 0.2×${velStats.avg16_30}) × Trend(${velStats.trendFactor}) = ${baseVelocity}/ngày`
               : `Chưa có lịch sử xuất 30d ➔ Tốc độ ước lượng = ${baseVelocity}/ngày`,
             `D_adj = ${baseVelocity} × K_mùa_vụ(${demandMultiplier}) [${seasonal.badge}] = ${forecastVelocity}/ngày`,
+            `Tồn đang về = ${incomingStock} | Chỗ trống kệ = ${shelfFreeCapacity ?? 'N/A'}`,
             topSup
-              ? `NCC Khuyến nghị #1: ${topSup.supplier_name} (Điểm ${topSup.total_score}/100 - ${topSup.reason_tag})`
+              ? `NCC #1 (Trọng số đã học): ${topSup.supplier_name} (Điểm ${topSup.total_score}/100 - ${topSup.reason_tag})`
               : `NCC mặc định: ${supplierName}`,
-            `SS_động = ⌈${minStock} × 0.4 × ${safetyMultiplier}⌉ = ${safetyStock}`,
-            `ROP_động = ⌈(${forecastVelocity} × ${leadTimeDays}) + ${safetyStock}⌉ = ${reorderPoint} ➔ Đề xuất nhập +${suggestedQty} ${row.unit || 'sp'}`,
+            `ROP_động = ⌈(${forecastVelocity} × ${leadTimeDays}) + ${safetyStock}⌉ = ${reorderPoint} ➔ ${autoEval.decision_label}`,
           ],
         },
-        baseline_reason: `Tồn kho ${currentStock}/${minStock} ${row.unit || 'cái'}. Tốc độ bán ${forecastVelocity} ${row.unit || 'cái'}/ngày, dự kiến cạn trong ${runoutDays} ngày.${surgeNote}`,
+        baseline_reason: `${autoEval.decision_reason}${surgeNote}`,
       };
     });
 
-    const suggestions = await getReplenishmentSuggestions(enrichedProducts);
+    const suggestions = await getReplenishmentSuggestions(enrichedProducts, learnedPrefs);
 
     return res.json({
       generated_at: new Date().toISOString(),
       low_stock_count: lowStockRows.length,
       ai_engine: suggestions[0]?.ai_engine || 'rule-based-fallback',
+      learned_profile: learnedPrefs,
       market_context: {
         scenario: scenarioCfg.key,
         scenario_label: scenarioCfg.label,
@@ -1166,14 +1178,16 @@ exports.getRunoutForecast = async (req, res) => {
 // GET /api/inventory/forecast/backtest
 exports.getForecastBacktest = async (req, res) => {
   try {
-    const [evaluation, feedbackStats] = await Promise.all([
+    const [evaluation, feedbackStats, learnedProfile] = await Promise.all([
       evaluateForecastModel(prisma),
       getAiFeedbackStats(prisma),
+      learnWarehousePreferences(prisma),
     ]);
     return res.json({
       success: true,
       evaluation,
       feedback_stats: feedbackStats,
+      learned_profile: learnedProfile,
     });
   } catch (error) {
     console.error('Error evaluating forecast model:', error);
@@ -1181,34 +1195,65 @@ exports.getForecastBacktest = async (req, res) => {
   }
 };
 
-// GET /api/inventory/recommendations/combos
-exports.getComboSuggestions = async (req, res) => {
+// POST /api/inventory/ai-autonomous/run
+exports.runAutonomousDecisions = async (req, res) => {
   try {
-    const { productId, productIds, limit = 4 } = req.query;
-    const parsedIds = [];
-    if (productId) parsedIds.push(Number(productId));
-    if (productIds) {
-      String(productIds)
-        .split(',')
-        .map((s) => Number(s.trim()))
-        .filter((n) => !Number.isNaN(n) && n > 0)
-        .forEach((n) => parsedIds.push(n));
-    }
-
-    const combos = await getComboRecommendations({
-      productIds: [...new Set(parsedIds)],
-      limit: Number(limit) || 4,
+    const rawScenario = req.body?.scenario || req.query.scenario || req.headers['x-scenario'] || 'NORMAL';
+    const result = await executeAutonomousReplenishments({
+      scenario: rawScenario,
+      triggeredByUserId: req.user?.id || null,
       prismaInstance: prisma,
     });
+    return res.json({
+      success: true,
+      ...result,
+    });
+  } catch (error) {
+    console.error('Error running autonomous decisions:', error);
+    return res.status(500).json({ success: false, error: 'Không thể thực thi chính sách AI tự ra quyết định.' });
+  }
+};
+
+// GET /api/inventory/ai-autonomous/logs
+exports.getAutonomousLogs = async (req, res) => {
+  try {
+    const [autoReceipts, learnedProfile, feedbackStats] = await Promise.all([
+      prisma.importReceipt.findMany({
+        where: { note: { contains: '[AI-AUTO]' } },
+        include: {
+          supplier: { select: { name: true } },
+          details: { include: { product: { select: { product_code: true, name: true, unit: true } } } },
+        },
+        orderBy: { created_at: 'desc' },
+        take: 10,
+      }),
+      learnWarehousePreferences(prisma),
+      getAiFeedbackStats(prisma),
+    ]);
 
     return res.json({
       success: true,
-      anchor_product_ids: parsedIds,
-      combos,
+      learned_profile: learnedProfile,
+      feedback_stats: feedbackStats,
+      autonomous_receipts: autoReceipts.map((r) => ({
+        id: r.id,
+        receipt_code: r.receipt_code,
+        status: r.status,
+        supplier_name: r.supplier?.name || 'NCC',
+        total_amount: Number(r.total_amount || 0),
+        created_at: r.created_at,
+        note: r.note,
+        items: r.details.map((d) => ({
+          product_code: d.product?.product_code,
+          product_name: d.product?.name,
+          qty: d.expected_quantity,
+          unit: d.product?.unit,
+        })),
+      })),
     });
   } catch (error) {
-    console.error('Error generating combo recommendations:', error);
-    return res.status(500).json({ success: false, error: 'Không thể tạo khuyến nghị combo sản phẩm.' });
+    console.error('Error loading autonomous logs:', error);
+    return res.status(500).json({ success: false, error: 'Không thể tải nhật ký quyết định tự động của AI.' });
   }
 };
 

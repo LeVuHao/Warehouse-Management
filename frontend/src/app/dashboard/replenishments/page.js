@@ -300,9 +300,16 @@ export default function ReplenishmentPage() {
           {aiSuggestions && !aiLoading && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-purple-200/60 pb-2 text-xs text-purple-700 dark:border-purple-800/60 dark:text-purple-300">
-                <span>⚡ Phân tích thông minh theo thuật toán Chuỗi cung ứng (ROP, Tốc độ tiêu thụ & Lead Time)</span>
-                <span>Tạo lúc: {new Date(aiSuggestions.generated_at).toLocaleString('vi-VN')} ({aiSuggestions.low_stock_count} SP cần nhập)</span>
+                <span>⚡ Cá nhân hóa theo Hồ sơ Kho (WMA + Tồn đang về + Sức chứa kệ + Trọng số đã học)</span>
+                <span>Tạo lúc: {new Date(aiSuggestions.generated_at).toLocaleString('vi-VN')} ({aiSuggestions.low_stock_count} SP dưới ROP)</span>
               </div>
+
+              {aiSuggestions.learned_profile && (
+                <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-900 dark:border-indigo-900/50 dark:bg-indigo-950/30 dark:text-indigo-200">
+                  <span className="font-bold">🧠 Hồ sơ AI đã học từ phản hồi kho:</span>{' '}
+                  {aiSuggestions.learned_profile.learned_summary}
+                </div>
+              )}
 
               {(aiSuggestions.suggestions || [])
                 .filter((s, i) => !dismissedAiIds[`${s.product_id}-${i}`])
@@ -319,6 +326,8 @@ export default function ReplenishmentPage() {
                       effective_lead_time: s.lead_time_days || 2,
                     };
                   const activePrice = activeSup?.contract_price ?? s.estimated_price;
+                  const isHold = s.decision_mode === 'HOLD_ORDER';
+                  const isAuto = s.decision_mode === 'AUTO_ORDER';
 
                   return (
                     <div key={`${s.product_id}-${i}`} className="flex flex-col gap-4 rounded-xl border border-purple-200 bg-white p-5 shadow-sm transition hover:border-purple-300 dark:border-purple-800/80 dark:bg-slate-900 lg:flex-row lg:items-center lg:justify-between">
@@ -331,6 +340,24 @@ export default function ReplenishmentPage() {
                           <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${(priorityConfig[s.priority] || priorityConfig.medium).cls}`}>
                             {(priorityConfig[s.priority] || priorityConfig.medium).label}
                           </span>
+                          {s.decision_label && (
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold border ${
+                                isAuto
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : isHold
+                                  ? 'bg-slate-100 text-slate-700 border-slate-300'
+                                  : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                              }`}
+                            >
+                              {s.decision_label}
+                            </span>
+                          )}
+                          {s.quantity_stance_label && (
+                            <span className="rounded-full bg-purple-100 px-2.5 py-0.5 text-[11px] font-semibold text-purple-800">
+                              {s.quantity_stance_label}
+                            </span>
+                          )}
                           {s.seasonal_badge && s.seasonal_role && s.seasonal_role !== 'NORMAL' && (
                             <span
                               className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold border ${
@@ -351,14 +378,22 @@ export default function ReplenishmentPage() {
                           <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-1 font-medium text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
                             📦 Tồn: <strong>{s.current_stock}</strong> / min {s.min_stock} {s.unit || 'sp'}
                           </span>
+                          <span className="inline-flex items-center gap-1 rounded-md bg-cyan-50 px-2 py-1 font-medium text-cyan-700">
+                            🚚 Đang về: <strong>+{s.incoming_stock || 0}</strong> {s.unit || 'sp'}
+                          </span>
+                          {s.shelf_free_capacity !== null && s.shelf_free_capacity !== undefined && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-1 font-medium text-slate-700">
+                              🗄️ Kệ trống: <strong>{s.shelf_free_capacity}</strong>
+                            </span>
+                          )}
                           <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-1 font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
-                            <Zap className="h-3 w-3" /> Xuất: <strong>~{s.daily_velocity || '—'}</strong> {s.unit || 'sp'}/ngày
+                            <Zap className="h-3 w-3" /> Xuất: <strong>~{s.daily_velocity || '—'}</strong>/ngày
                           </span>
                           <span className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium ${Number(s.runout_days) <= Number(activeSup?.effective_lead_time || 2) ? 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'}`}>
-                            <Clock className="h-3 w-3" /> Cạn kho sau: <strong>{s.runout_days !== undefined ? `${s.runout_days} ngày` : '—'}</strong>
+                            <Clock className="h-3 w-3" /> Cạn: <strong>{s.runout_days !== undefined ? `${s.runout_days}d` : '—'}</strong>
                           </span>
                           <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-1 font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
-                            <Truck className="h-3 w-3" /> Giao hàng: <strong>{activeSup?.effective_lead_time || s.lead_time_days || 2} ngày</strong>
+                            <Truck className="h-3 w-3" /> LT: <strong>{activeSup?.effective_lead_time || s.lead_time_days || 2}d</strong>
                           </span>
                         </div>
 
@@ -429,9 +464,11 @@ export default function ReplenishmentPage() {
                       {/* Cột tính toán số lượng & Nút tạo phiếu nhập */}
                       <div className="flex flex-col items-start justify-between gap-3 border-t border-slate-100 pt-3 dark:border-slate-800 sm:flex-row sm:items-center lg:flex-col lg:items-end lg:border-t-0 lg:pt-0">
                         <div className="text-left lg:text-right">
-                          <p className="text-xs font-medium uppercase tracking-wider text-slate-400">Số lượng đề xuất</p>
-                          <p className="text-lg font-extrabold text-purple-700 dark:text-purple-300">
-                            +{s.suggested_qty} {s.unit || 'sản phẩm'}
+                          <p className="text-xs font-medium uppercase tracking-wider text-slate-400">
+                            {isHold ? 'Quyết định AI' : 'Số lượng đề xuất'}
+                          </p>
+                          <p className={`text-lg font-extrabold ${isHold ? 'text-slate-500' : 'text-purple-700 dark:text-purple-300'}`}>
+                            {isHold ? 'Hoãn nhập (0)' : `+${s.suggested_qty} ${s.unit || 'sản phẩm'}`}
                           </p>
                           <p className="text-xs text-slate-400">
                             ~{formatCurrency(Number(activePrice || 0) * Number(s.suggested_qty || 0))}
@@ -448,14 +485,16 @@ export default function ReplenishmentPage() {
                             <X className="h-3.5 w-3.5" />
                             Bỏ qua
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => createDraftFromAiSuggestion(s, activeSup)}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-purple-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-purple-700 active:scale-95"
-                          >
-                            <FilePlus className="h-3.5 w-3.5" />
-                            Tạo phiếu nhập ({activeSup?.rank > 1 ? `#${activeSup.rank}` : 'AI #1'})
-                          </button>
+                          {!isHold && (
+                            <button
+                              type="button"
+                              onClick={() => createDraftFromAiSuggestion(s, activeSup)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-purple-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-purple-700 active:scale-95"
+                            >
+                              <FilePlus className="h-3.5 w-3.5" />
+                              Tạo phiếu nhập ({activeSup?.rank > 1 ? `#${activeSup.rank}` : 'AI #1'})
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>

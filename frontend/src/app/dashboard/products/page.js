@@ -109,8 +109,7 @@ export default function ProductsPage() {
       'Thực phẩm tươi sống': 'TS',
       'Thực phẩm khô và Nhu yếu phẩm': 'TK',
       'Đồ uống và bánh kẹo': 'BK',
-      'Hóa mỹ phẩm': 'MP',
-      'Đồ dùng gia đình': 'GD'
+      'Hóa mỹ phẩm': 'MP'
     };
     if (categoryPrefixes[categoryName]) {
       return categoryPrefixes[categoryName];
@@ -612,16 +611,6 @@ export default function ProductsPage() {
                   </svg>
                 ),
                 desc: "Dầu gội, bột giặt, nước rửa chén, kem đánh răng và mỹ phẩm chăm sóc."
-              },
-              {
-                name: "Đồ dùng gia đình",
-                color: "sky",
-                icon: (props) => (
-                  <svg {...props} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 12l9-9 9 9M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3M9 21V13h6v8" />
-                  </svg>
-                ),
-                desc: "Chén bát, chổi, khăn lau, hộp đựng thực phẩm và đồ gia dụng nhỏ."
               }
             ];
 
@@ -811,7 +800,6 @@ export default function ProductsPage() {
                       <option value="Thực phẩm khô và Nhu yếu phẩm">Thực phẩm khô và Nhu yếu phẩm</option>
                       <option value="Đồ uống và bánh kẹo">Đồ uống và bánh kẹo</option>
                       <option value="Hóa mỹ phẩm">Hóa mỹ phẩm</option>
-                      <option value="Đồ dùng gia đình">Đồ dùng gia đình</option>
                     </select>
                     {errors.category && <p className="text-xs text-red-500">{errors.category.message}</p>}
                   </div>

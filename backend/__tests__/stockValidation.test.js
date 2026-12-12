@@ -9,6 +9,8 @@ const {
   resolveScenarioConfig,
   getSeasonalProductRole,
   rankSuppliersForProduct,
+  computePreferencesFromLogs,
+  evaluateAutonomousDecision,
 } = require('../services/inventoryForecastService');
 
 describe('validateImportItem', () => {
@@ -107,5 +109,68 @@ describe('rankSuppliersForProduct', () => {
     expect(ranked[0].rank).toBe(1);
     expect(ranked[0].supplier_id).toBe(2);
     expect(ranked[0].total_score).toBeGreaterThanOrEqual(ranked[1].total_score);
+  });
+});
+
+describe('computePreferencesFromLogs', () => {
+  test('learns speed preference boost and qty bias from warehouse feedback', () => {
+    const prefs = computePreferencesFromLogs([
+      {
+        feature_type: 'REPLENISHMENT',
+        user_action: 'MODIFIED',
+        recommended_value: '100',
+        final_value: '90',
+        note: 'Chọn NCC giao nhanh (#2)',
+        supplier: { distance_km: 8 },
+      },
+      {
+        feature_type: 'REPLENISHMENT',
+        user_action: 'MODIFIED',
+        recommended_value: '50',
+        final_value: '45',
+        note: 'Ưu tiên nội thành giao nhanh',
+        supplier: { distance_km: 5 },
+      },
+    ]);
+    expect(prefs.speed_bias).toBeGreaterThan(0);
+    expect(prefs.learned_normal_weights.speed).toBeGreaterThan(0.25);
+    expect(prefs.order_qty_bias).toBe(0.9);
+  });
+});
+
+describe('evaluateAutonomousDecision', () => {
+  test('triggers AUTO_ORDER when stock is critical, no incoming stock, high supplier score & shelf fits', () => {
+    const res = evaluateAutonomousDecision({
+      currentStock: 2,
+      incomingStock: 0,
+      dynamicROP: 20,
+      daysToStockout: 0.5,
+      bestSup: { supplier_name: 'Masan', total_score: 91 },
+      seasonal: { role: 'DRY_STOCKPILE' },
+      shelfFreeCapacity: 120,
+      dailyDemandAdj: 4,
+      trendFactor: 1.15,
+      suggestedQty: 60,
+      isBelowROP: true,
+    });
+    expect(res.decision_mode).toBe('AUTO_ORDER');
+    expect(res.quantity_stance).toBe('BUY_MORE');
+  });
+
+  test('triggers HOLD_ORDER when incoming stock already covers dynamic ROP', () => {
+    const res = evaluateAutonomousDecision({
+      currentStock: 5,
+      incomingStock: 30,
+      dynamicROP: 25,
+      daysToStockout: 1.0,
+      bestSup: { supplier_name: 'Masan', total_score: 91 },
+      seasonal: { role: 'STANDARD' },
+      shelfFreeCapacity: 100,
+      dailyDemandAdj: 5,
+      suggestedQty: 0,
+      isBelowROP: true,
+    });
+    expect(res.decision_mode).toBe('HOLD_ORDER');
+    expect(res.quantity_stance).toBe('BUY_NONE');
   });
 });
