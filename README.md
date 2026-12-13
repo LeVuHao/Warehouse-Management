@@ -4,7 +4,17 @@
 > **Giảng viên hướng dẫn:** ThS. Nguyễn Ngô Duy  
 > **Repository chính:** `LeVuHao/Warehouse-Management` (đồng bộ trên nhánh `main` và `test`)
 
-Hệ thống **Smart WMS** tập trung chuyên sâu vào **quản lý tồn kho thông minh và khuyến nghị vận hành kho nội bộ** (siết chặt phạm vi, loại bỏ hoàn toàn các luồng bán hàng/tiếp thị ngoài kho như Market Basket Combo hay bản đồ giao hàng khách lẻ). Hệ thống kết hợp **Mô hình toán học (Operations Research)**, **Học tham số thích nghi từ lịch sử kho (`ai_feedback_logs`)**, **Động cơ tự ra quyết định (`AUTO_ORDER` / `HOLD_ORDER` / `SUGGEST_APPROVAL`)** và **Gemini LLM được cá nhân hóa ngữ cảnh kho**.
+Hệ thống **Smart WMS** tập trung chuyên sâu vào **quản lý tồn kho thông minh và khuyến nghị vận hành kho nội bộ** theo mô hình **một vai trò thống nhất (`admin` — Quản lý kiêm Vận hành kho)**. Toàn bộ quy trình vận hành kho (tạo phiếu nhập, xác nhận hàng về, kiểm nhận QC + QR Code, xuất kho FEFO, trả hàng NCC) được gộp trực tiếp cho `admin` thực hiện xuyên suốt, giúp loại bỏ độ trễ phân vai khi demo/vận hành, đồng thời dồn trọng tâm vào các động cơ AI giảm tải thao tác thủ công.
+
+Hệ thống kết hợp **Mô hình toán học kho vận**, **Học tham số thích nghi từ lịch sử kho (`ai_feedback_logs`)**, **Động cơ tự ra quyết định (`AUTO_ORDER` / `HOLD_ORDER` / `SUGGEST_APPROVAL`)** và **Gemini LLM được cá nhân hóa ngữ cảnh kho**.
+
+---
+
+## 0. Mô hình Một Vai trò Thống nhất (`admin` — Quản lý kho)
+
+Để tối giản quy trình và tập trung vào bài toán AI kho vận, hệ thống hợp nhất toàn bộ nghiệp vụ về tài khoản duy nhất **`admin`** (`admin` / `admin123`):
+- **Nghiệp vụ vận hành kho (thừa hưởng toàn bộ tác vụ kho hàng ngày):** Khởi tạo phiếu nhập (`IN_TRANSIT`), xác nhận hàng về (`ARRIVED`), trực tiếp kiểm nhận chất lượng QC đạt/loại, gán mã lô & HSD, quét QR Code (`INSPECTING` → `COMPLETED`), tạo phiếu xuất kho FEFO (`SELL` / `RETURN`), quản lý sản phẩm (4 nhóm hàng, 8 kệ/4 Zones) và 10 nhà cung cấp.
+- **Nghiệp vụ chiến lược & AI giảm tải thủ công:** Theo dõi hồ sơ trọng số đã học (`Learned Warehouse Profile`), xem xếp hạng NCC đa tiêu chí, kích hoạt tự động đặt hàng (`AUTO_ORDER`), giám sát lệnh tạm hoãn chống trùng (`HOLD_ORDER`) và xử lý lô cận hạn FEFO (`RETURN` / `DISCOUNT` / `DISPOSE`).
 
 ---
 
@@ -47,12 +57,11 @@ Hệ thống **Smart WMS** tập trung chuyên sâu vào **quản lý tồn kho 
   - `BUY_STANDARD_CYCLE`: Chu kỳ bổ sung chuẩn theo $ROP$ và giới hạn sức chứa kệ.
 
 ### 1.3. Chấm điểm & Chọn Nhà cung cấp Tối ưu (`rankSuppliersForProduct`)
-So sánh các nhà cung cấp đang liên kết qua `SupplierProduct` theo 5 tiêu chí chuẩn hóa `[0..1]`:
+So sánh các nhà cung cấp đang liên kết qua `supplier_product_prices` theo các tiêu chí chuẩn hóa:
 1. Thời gian giao hàng thực tế (`Lead Time` có nhân hệ số chậm trễ mùa mưa),
 2. Tỷ lệ lỗi lịch sử (`Defect Rate`),
 3. Đơn giá nhập (`Unit Cost`),
-4. Khoảng cách địa lý (`Distance km`),
-5. Độ tin cậy lịch sử (`Reliability Score`).
+4. Khoảng cách địa lý (`Distance km`) & Độ tin cậy (`Reliability`).
 
 Áp dụng trực tiếp bộ trọng số đã học (`learned_normal_weights` / `learned_urgent_weights`) để xếp hạng Top nhà cung cấp cho từng SKU.
 
@@ -82,42 +91,48 @@ Mỗi sản phẩm đi qua 3 nhánh quyết định tự động:
 
 ## 2. Cấu trúc Thư mục & Endpoints Chính
 
+- **Tài khoản đăng nhập mặc định:** `admin` / `admin123` (vai trò duy nhất Quản lý kiêm Vận hành kho).
+- **Trình duyệt:** `http://localhost:3000` (Frontend kết nối Backend tại `http://localhost:5001/api`).
+
 ```text
 wms-logistics-system/
 ├── backend/
-│   ├── controllers/inventoryController.js   # API AI Forecast, Replenishment, Autonomous, Liquidation, Chat
+│   ├── controllers/inventoryController.js   # API AI Forecast, Replenishment, Autonomous, Liquidation
 │   ├── routes/inventoryRoutes.js            # Định tuyến API /api/inventory/*
 │   ├── services/
 │   │   ├── inventoryForecastService.js      # Thuật toán ROP, Learning, Supplier Ranking, Autonomous Engine
 │   │   ├── gemini.service.js                # Cá nhân hóa Gemini LLM cho Bổ sung & FEFO (kèm Fallback)
 │   │   └── chatAgent.service.js             # AI Warehouse Copilot Chat Service
 │   ├── prisma/
-│   │   ├── schema.prisma                    # Neon PostgreSQL Schema (15+ bảng)
-│   │   ├── seed.js                          # Seed dữ liệu chuẩn (4 nhóm hàng, 6 NCC, kệ, kho)
-│   │   └── seed_demo_ai.js                  # Seed lịch sử xuất/nhập, PN_IN_TRANSIT_01 & ai_feedback_logs
+│   │   ├── schema.prisma                    # Neon PostgreSQL Schema (role mặc định: admin)
+│   │   ├── seed.js                          # Seed 1 tài khoản admin, 30 SP (4 nhóm), 10 NCC, 8 kệ/4 Zones
+│   │   └── seed_demo_ai.js                  # Seed lịch sử xuất/nhập 30d, PN_IN_TRANSIT_01 & ai_feedback_logs
 │   └── __tests__/stockValidation.test.js    # Bộ Unit Test Jest (15/15 test cases)
 └── frontend/
     └── src/
         ├── components/dashboard/DynamicForecastWidget.js  # Widget Tự quyết định AI, Trọng số đã học & Runout
         └── app/dashboard/
+            ├── layout.js                    # Sidebar thống nhất cho Admin (kho + AI, bỏ phân vai staff)
+            ├── imports/[id]/page.js         # Luồng Nhập kho liền mạch: Hàng về -> QC -> Hoàn tất
             ├── replenishments/page.js       # Trung tâm Bổ sung Hàng & Cá nhân hóa NCC
             ├── alerts/page.js               # Trung tâm Giám sát Hạn dùng FEFO (Return/Discount/Dispose)
-            ├── exports/new/page.js          # Tạo phiếu Xuất kho & Trả NCC (FEFO + Lịch sử xuất)
+            ├── exports/new/page.js          # Tạo phiếu Xuất kho & Trả NCC chuẩn FEFO
             └── products/page.js             # Danh mục 4 nhóm hàng chuẩn hóa của kho
 ```
 
-### Nhóm API AI Trọng tâm (`/api/inventory/...`)
+### Nhóm API AI Trọng tâm
 | Method | Endpoint | Chức năng |
 | :--- | :--- | :--- |
-| `GET` | `/replenishments` | Trả danh sách cảnh báo thiếu hàng, trọng số đã học (`learned_profile`), `incoming_stock`, `shelf_free_capacity`, Top NCC & `decision_mode` |
-| `GET` | `/ai-replenishment` | Gọi Gemini LLM cá nhân hóa (kèm Fallback) giải thích chi tiết lý do chọn NCC & lượng đặt |
-| `POST` | `/ai-autonomous/run` | Chạy Engine tự ra quyết định (`Admin`): tự động tạo `ImportReceipt` `IN_TRANSIT` cho mặt hàng `AUTO_ORDER` |
-| `GET` | `/ai-autonomous/logs` | Xem nhật ký các quyết định tự động `AUTO_EXECUTED` gần nhất |
-| `GET` | `/ai-liquidation` | Đề xuất xử lý lô cận date / hết hạn (`RETURN` / `DISCOUNT` / `DISPOSE`) theo FEFO |
-| `GET` | `/forecast` | Dự báo chuỗi thời gian cạn kho (`DaysToStockout`) & cấu hình kịch bản thời tiết |
-| `GET` | `/forecast/backtest` | Đánh giá mô hình dự báo qua `MAE`, `RMSE`, `MAPE` |
-| `POST` / `GET` | `/ai-feedback` · `/ai-feedback/stats` | Ghi nhận phản hồi quản lý kho và thống kê tỷ lệ chấp nhận / tự động |
-| `POST` | `/ai-chat` | Chatbot AI Warehouse Copilot hỏi đáp vận hành kho nội bộ |
+| `GET` | `/api/inventory/replenishments/suggestions` | Cảnh báo thiếu hàng, `learned_profile`, `incoming_stock`, `shelf_free_capacity`, Top NCC & `decision_mode` |
+| `GET` | `/api/inventory/replenishments/ai-suggest` | Gọi Gemini LLM cá nhân hóa (kèm Fallback) giải thích chi tiết lý do chọn NCC & lượng đặt |
+| `POST` | `/api/inventory/ai-autonomous/run` | Chạy Engine tự ra quyết định: tự động tạo `ImportReceipt` `IN_TRANSIT` cho mặt hàng `AUTO_ORDER` |
+| `GET` | `/api/inventory/ai-autonomous/logs` | Xem nhật ký các quyết định tự động `AUTO_EXECUTED` gần nhất |
+| `GET` | `/api/inventory/alerts/ai-liquidation` | Đề xuất xử lý lô cận date / hết hạn (`RETURN` / `DISCOUNT` / `DISPOSE`) theo FEFO |
+| `GET` | `/api/inventory/forecast/risk-48h` | Danh sách sản phẩm nguy cơ cạn kho trong 48 giờ |
+| `GET` | `/api/inventory/forecast/runout` | Dự báo chuỗi thời gian cạn kho 14 ngày & `XAI Trace` |
+| `GET` | `/api/inventory/forecast/backtest` | Đánh giá mô hình dự báo qua `MAE`, `RMSE`, `MAPE` |
+| `POST` / `GET` | `/api/inventory/ai-feedback` · `/ai-feedback/stats` | Ghi nhận phản hồi quản lý kho và thống kê tỷ lệ chấp nhận / tự động |
+| `POST` | `/api/chat` | Chatbot AI Warehouse Copilot hỏi đáp vận hành kho nội bộ |
 
 ---
 

@@ -37,7 +37,7 @@ async function seedDemoAI() {
   }
 
   const admin = users.find((u) => u.role === 'admin') || users[0];
-  const staff = users.find((u) => u.role === 'staff') || users[0];
+  const staff = admin;
 
   const daysFromNow = (offsetDays) => {
     const d = new Date();

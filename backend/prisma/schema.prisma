@@ -13,7 +13,7 @@ model User {
   full_name     String         @db.VarChar(120)
   email         String?        @unique @db.VarChar(120)
   password_hash String         @db.VarChar(255)
-  role          String         @default("staff") @db.VarChar(20) // "admin", "staff"
+  role          String         @default("admin") @db.VarChar(20) // Single unified role: "admin"
   is_active     Boolean        @default(true)
   created_at    DateTime       @default(now()) @db.Timestamp(6)
 

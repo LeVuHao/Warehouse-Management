@@ -350,21 +350,14 @@ export default function ImportDetailPage() {
             </button>
           )}
           {receipt.status === 'ARRIVED' && (
-            user?.role === 'admin' ? (
-              <div className="inline-flex items-center gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-4 py-2.5 text-sm font-semibold text-indigo-500">
-                <Clock className="h-4 w-4" />
-                Chờ nhân viên kiểm kho
-              </div>
-            ) : (
-              <button
-                onClick={handleInspect}
-                disabled={!!actionLoading}
-                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md hover:bg-indigo-500 disabled:opacity-50 transition-colors"
-              >
-                {actionLoading === 'inspect' ? <Loader2 className="h-4 w-4 animate-spin" /> : <ClipboardCheck className="h-4 w-4" />}
-                Kiểm tra hàng hoá
-              </button>
-            )
+            <button
+              onClick={handleInspect}
+              disabled={!!actionLoading}
+              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md hover:bg-indigo-500 disabled:opacity-50 transition-colors"
+            >
+              {actionLoading === 'inspect' ? <Loader2 className="h-4 w-4 animate-spin" /> : <ClipboardCheck className="h-4 w-4" />}
+              Kiểm tra hàng hoá
+            </button>
           )}
           {['INSPECTING', 'PENDING_APPROVAL'].includes(receipt.status) && user?.role === 'admin' && (
             <button
@@ -375,12 +368,6 @@ export default function ImportDetailPage() {
               {actionLoading === 'complete' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
               Hoàn tất nhập kho
             </button>
-          )}
-          {receipt.status === 'PENDING_APPROVAL' && user?.role !== 'admin' && (
-            <div className="inline-flex items-center gap-2 rounded-lg border border-orange-500/30 bg-orange-500/10 px-4 py-2.5 text-sm font-semibold text-orange-500">
-              <Clock className="h-4 w-4" />
-              Đang chờ Admin duyệt nhập kho
-            </div>
           )}
           <button
             onClick={() => setShowCancel(true)}

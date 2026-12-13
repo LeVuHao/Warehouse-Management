@@ -179,9 +179,8 @@ export default function LoginPage() {
           </form>
 
           <div className="mt-8 rounded-xl border border-slate-200 bg-slate-50 p-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950/40">
-            <p className="mb-1.5 font-semibold text-slate-600 dark:text-slate-300">Tài khoản demo kiểm thử:</p>
-            <p>Admin: <span className="font-mono font-semibold text-cyan-700">admin</span> / <span className="font-mono">admin123</span></p>
-            <p>Staff: <span className="font-mono font-semibold text-cyan-700">nhanvien1</span> / <span className="font-mono">nhanvien123</span></p>
+            <p className="mb-1.5 font-semibold text-slate-600 dark:text-slate-300">Tài khoản Quản lý kho (Admin):</p>
+            <p>Tài khoản: <span className="font-mono font-semibold text-cyan-700">admin</span> / Mật khẩu: <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">admin123</span></p>
           </div>
         </div>
       </div>

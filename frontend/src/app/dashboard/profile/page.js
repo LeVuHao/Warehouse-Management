@@ -105,7 +105,7 @@ export default function ProfilePage() {
             <p className="mb-3 text-sm text-slate-400">@{user?.username}</p>
             <span className="inline-flex items-center gap-1 rounded-full bg-cyan-50 px-3 py-1 text-xs font-semibold text-cyan-700 dark:bg-cyan-950/60 dark:text-cyan-200">
               <ShieldCheck className="h-3.5 w-3.5" />
-              {user?.role === 'admin' ? 'Quản trị viên' : 'Nhân viên kho'}
+              Quản lý kho (Admin)
             </span>
           </div>
 
@@ -115,7 +115,7 @@ export default function ProfilePage() {
               <span className="font-semibold text-emerald-600">Hoạt động</span>
             </div>
             <div className="flex justify-between gap-4">
-              <span className="text-slate-500 dark:text-slate-400">Mã nhân viên:</span>
+              <span className="text-slate-500 dark:text-slate-400">Mã tài khoản:</span>
               <span className="font-semibold text-slate-700 dark:text-slate-200">#{String(user?.id || '').padStart(3, '0')}</span>
             </div>
             <div className="flex justify-between gap-4">

@@ -20,7 +20,6 @@ import {
   Sun,
   Truck,
   User,
-  UserCheck,
   Warehouse,
   X,
 } from 'lucide-react';
@@ -140,26 +139,14 @@ export default function DashboardLayout({ children }) {
 
   const menuItems = [
     { name: 'Tổng quan', href: '/dashboard', icon: LayoutDashboard },
+    { name: 'AI Khuyến nghị Nhập & NCC', href: '/dashboard/replenishments', icon: Lightbulb },
+    { name: 'AI Giám sát Hạn dùng', href: '/dashboard/alerts', icon: Bell },
     { name: 'Tồn kho & Sức khỏe AI', href: '/dashboard/inventory', icon: Warehouse },
     { name: 'Sản phẩm', href: '/dashboard/products', icon: Package },
     { name: 'Nhà cung cấp', href: '/dashboard/suppliers', icon: Truck },
     { name: 'Phiếu nhập', href: '/dashboard/imports', icon: ArrowDownToLine },
     { name: 'Phiếu xuất', href: '/dashboard/exports', icon: ArrowUpFromLine },
   ];
-
-  if (user?.role === 'admin') {
-    menuItems.splice(
-      1,
-      0,
-      { name: 'AI Khuyến nghị Nhập & NCC', href: '/dashboard/replenishments', icon: Lightbulb },
-      { name: 'AI Giám sát Hạn dùng', href: '/dashboard/alerts', icon: Bell },
-    );
-    menuItems.splice(6, 0, {
-      name: 'Người dùng',
-      href: '/dashboard/users',
-      icon: UserCheck,
-    });
-  }
 
   const renderSidebar = (mobile = false) => (
     <aside
@@ -375,7 +362,7 @@ export default function DashboardLayout({ children }) {
                       <p className="mt-1 truncate text-sm font-bold text-slate-800 dark:text-slate-50">{user?.full_name}</p>
                       <span className="mt-1 inline-flex items-center gap-1 rounded bg-cyan-50 px-2 py-0.5 text-[10px] font-bold uppercase text-cyan-700 dark:bg-cyan-950/70 dark:text-cyan-200">
                         <User className="h-3 w-3" />
-                        {user?.role}
+                        Quản lý kho (Admin)
                       </span>
                     </div>
 

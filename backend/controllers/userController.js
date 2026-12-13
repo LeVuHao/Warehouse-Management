@@ -91,7 +91,7 @@ const createUser = async (req, res) => {
         full_name,
         email: email || null,
         password_hash: passwordHash,
-        role: role || 'staff',
+        role: 'admin',
         is_active: is_active !== undefined ? is_active : true
       }
     });

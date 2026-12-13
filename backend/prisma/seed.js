@@ -22,17 +22,13 @@ async function main() {
   `);
   console.log('[OK] Database cleared successfully.');
 
-  // 2. Seed Users
-  console.log('Seeding users...');
+  // 2. Seed Single Unified Warehouse Manager (Admin)
+  console.log('Seeding unified Admin account...');
   const salt = await bcrypt.genSalt(10);
   const adminHash = await bcrypt.hash('admin123', salt);
-  const staffHash = await bcrypt.hash('nhanvien123', salt);
 
   const usersData = [
-    { username: 'admin', full_name: 'Quản trị viên', role: 'admin', password_hash: adminHash },
-    { username: 'nhanvien1', full_name: 'Đặng Văn Hiệp', role: 'staff', password_hash: staffHash },
-    { username: 'nhanvien2', full_name: 'Sang Xuân Hùng', role: 'staff', password_hash: staffHash },
-    { username: 'huy123', full_name: 'Võ Gia Huy', role: 'staff', password_hash: staffHash }
+    { username: 'admin', full_name: 'Quản lý kho (Admin)', role: 'admin', password_hash: adminHash }
   ];
 
   const users = [];
