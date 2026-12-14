@@ -1,12 +1,9 @@
 /**
- * Script khởi tạo Dữ liệu Demo Chuẩn AI Khuyến nghị Thông minh (seed_demo_ai.js)
- * Tạo kịch bản thực tế 100% cho Hội đồng chấm đồ án:
- *  1. Chuỗi lịch sử xuất bán 30 ngày theo các Cặp/Combo thực tế (để Market Basket Recommender học đúng quy luật xuất kèm!).
- *  2. Lịch sử nhập kho với tỷ lệ đạt chuẩn QC khác nhau theo NCC (để Multi-Criteria Supplier Recommender chấm điểm công bằng).
- *  3. 4 lô hàng sắp hết hạn (3, 6, 11, 17 ngày) bán chậm để ExpiryRiskIndex báo CRITICAL / HIGH + gợi ý Combo xả hàng.
- *  4. 2 lô hàng đã quá hạn để demo nút Tiêu hủy.
- *  5. 4 sản phẩm tồn kho thấp / nguy cơ đứt gãy 48h (Thịt heo CP, Mì Hảo Hảo, Bia Tiger, Rau cải ngọt).
- *  6. Mẫu dữ liệu AiFeedbackLog khởi tạo cho vòng lặp phản hồi (Acceptance Rate).
+ * Script khởi tạo Dữ liệu Demo Chuẩn AI Quản lý Kho Thuần túy (seed_demo_ai.js)
+ *  - Toàn bộ 22 SP FMCG thuộc 3 Zones (bỏ tươi sống; HSD tối thiểu 3-4 tháng trở lên).
+ *  - Lịch sử nhập nhiều đợt (mốc gần nhất để AI đối chiếu 10% lần nhập gần nhất khi vào Mùa mưa).
+ *  - Nhóm hàng cận hạn phân 2 loại tuổi thọ: >= 10 tháng (>= 300d, giảm 5% ở mốc 3 tháng) và < 10 tháng (Chủ kho tự quyết).
+ *  - 1 đơn đang về kho PN_IN_TRANSIT_01 (cho BK002) để minh họa AI tự động HOLD_ORDER chống đặt trùng.
  */
 
 const { PrismaClient } = require('@prisma/client');
@@ -14,7 +11,7 @@ const ensureStockViews = require('../db/ensureStockViews');
 const prisma = new PrismaClient();
 
 async function seedDemoAI() {
-  console.log('[START] Seeding Demo AI Recommender dataset...');
+  console.log('[START] Seeding Demo AI Warehouse dataset (22 packaged SKUs, 3 zones)...');
   await ensureStockViews(prisma);
 
   const users = await prisma.user.findMany();
@@ -33,11 +30,10 @@ async function seedDemoAI() {
   const suppliers = await prisma.supplier.findMany({ where: { is_active: true } });
 
   if (!users.length || !products.length || !suppliers.length) {
-    throw new Error('Vui lòng chạy `npx prisma db seed` trước để tạo users, products, suppliers.');
+    throw new Error('Vui lòng chạy `npx prisma db seed` trước để tạo admin, products, suppliers.');
   }
 
   const admin = users.find((u) => u.role === 'admin') || users[0];
-  const staff = admin;
 
   const daysFromNow = (offsetDays) => {
     const d = new Date();
@@ -74,7 +70,7 @@ async function seedDemoAI() {
         rejected_quantity: rejected,
         unit_price: price,
         batch_code: it.batchCode || `LOT-${p.product_code}-${impSeq}-${idx + 1}`,
-        mfg_date: daysFromNow(dateOffset - 20),
+        mfg_date: daysFromNow(it.mfgOffset ?? (dateOffset - 20)),
         expiry_date: it.expiryOffset !== null ? daysFromNow(it.expiryOffset) : null,
         location_id: loc?.id || null,
       };
@@ -88,7 +84,7 @@ async function seedDemoAI() {
         total_amount: total,
         status: 'COMPLETED',
         created_by: admin.id,
-        inspected_by: staff.id,
+        inspected_by: admin.id,
         inspected_at: daysFromNow(dateOffset),
         completed_by: admin.id,
         completed_at: daysFromNow(dateOffset),
@@ -119,9 +115,9 @@ async function seedDemoAI() {
         reason: 'SELL',
         status: 'COMPLETED',
         customer_name: customerName,
-        delivery_address: 'TP. Hồ Chí Minh',
+        delivery_address: null,
         total_amount: total,
-        created_by: staff.id,
+        created_by: admin.id,
         approved_by: admin.id,
         approved_at: daysFromNow(dateOffset),
         note,
@@ -130,49 +126,78 @@ async function seedDemoAI() {
     });
   }
 
-  // Tìm các sản phẩm chủ lực theo mã để gán kịch bản chính xác
   const byCode = new Map(products.map((p) => [p.product_code, p]));
   const pickByCodes = (codes) => codes.map((c) => byCode.get(c)).filter(Boolean);
 
-  const criticalLowCodes = new Set(['TS001', 'TK002', 'BK001', 'TS006'].filter((c) => byCode.has(c)));
-  const nearExpiryConfig = new Map([
-    ['TS002', { expOffset: 3, remainQty: 55, slowSales: 2 }],  // Đùi gà CP - 3 ngày
-    ['TS007', { expOffset: 6, remainQty: 45, slowSales: 2 }],  // Xà lách Đà Lạt - 6 ngày
-    ['BK007', { expOffset: 11, remainQty: 75, slowSales: 4 }], // Bánh quy Cosy (nhạy ẩm!) - 11 ngày
-    ['BK004', { expOffset: 16, remainQty: 60, slowSales: 5 }], // Sữa Vinamilk - 16 ngày
+  // SP thiếu hàng / kích hoạt quy tắc Mùa mưa nhập 10% lần nhập gần nhất (last_import_qty = 100 -> tồn còn <= 20%)
+  const rainyAutoBufferTarget = new Map([
+    ['TK002', { lastImportQty: 100, targetRemain: 14 }], // Mì Hảo Hảo: lần nhập gần nhất 100, tồn còn 14 -> tự nhập 10!
+    ['TK001', { lastImportQty: 80, targetRemain: 12 }],  // Gạo ST25: lần nhập gần nhất 80, tồn còn 12 -> tự nhập 8!
   ]);
-  const expiredCodes = new Set(['TS005', 'TK008'].filter((c) => byCode.has(c)));
+  const criticalLowCodes = new Set(['BK001', 'TK003'].filter((c) => byCode.has(c)));
+
+  // Các lô cận hạn minh họa rõ 2 quy tắc:
+  //  - HSD >= 10 tháng (>= 300d): BK004 (12 tháng, còn 85d -> giảm 5% = 25.000đ/500k), BK006 (12 tháng, còn 22d -> 15%), TK004 (12 tháng, còn 12d -> 30%)
+  //  - HSD < 10 tháng (< 300d): BK007 (5 tháng = 150d, còn 25d -> chủ kho chủ động), BK008 (4 tháng = 120d, còn 18d -> chủ kho chủ động)
+  const nearExpiryConfig = new Map([
+    ['BK004', { mfgOffset: -275, expOffset: 85, remainQty: 40, slowSales: 2 }],  // Sữa Vinamilk 500k (12 tháng, còn ~3 tháng -> -5% = 25k)
+    ['BK006', { mfgOffset: -343, expOffset: 22, remainQty: 50, slowSales: 2 }],  // Aquafina (12 tháng, còn 22 ngày -> -15%)
+    ['TK004', { mfgOffset: -353, expOffset: 12, remainQty: 45, slowSales: 2 }],  // Dầu ăn Simply (12 tháng, còn 12 ngày -> -30%)
+    ['BK007', { mfgOffset: -125, expOffset: 25, remainQty: 65, slowSales: 3 }],  // Bánh quy Cosy (HSD 5 tháng < 10 tháng, còn 25d -> Chủ kho tự quyết)
+    ['BK008', { mfgOffset: -102, expOffset: 18, remainQty: 55, slowSales: 2 }],  // Snack Lays (HSD 4 tháng < 10 tháng, còn 18d -> Chủ kho tự quyết)
+  ]);
+  const expiredCodes = new Set(['TK008', 'MP006'].filter((c) => byCode.has(c)));
 
   const lotPool = new Map();
 
-  console.log('1) Importing stock with multi-supplier QC profiles...');
+  console.log('1) Importing multi-month stock history with realistic QC & shelf-life profiles...');
   for (const p of products) {
     const supPrimary = p.supplier_prices[0]?.supplier_id || suppliers[0].id;
-    const supSecondary = p.supplier_prices[1]?.supplier_id || null;
+    const supSecondary = p.supplier_prices[1]?.supplier_id || supPrimary;
     const contractPrice = Number(p.supplier_prices[0]?.contract_price || p.unit_price || 50000);
 
-    let importQty = 160;
-    let expiryOffset = 180;
+    let importQty = 150;
+    let mfgOffset = -45;
+    let expiryOffset = 365; // Mặc định 12 tháng trở lên
 
-    if (criticalLowCodes.has(p.product_code)) {
-      importQty = 95;
-      expiryOffset = 45;
+    if (rainyAutoBufferTarget.has(p.product_code)) {
+      const cfg = rainyAutoBufferTarget.get(p.product_code);
+      importQty = cfg.lastImportQty;
+      mfgOffset = -40;
+      expiryOffset = 320; // tổng vòng đời 360d (12 tháng)
+    } else if (criticalLowCodes.has(p.product_code)) {
+      importQty = 85;
+      mfgOffset = -35;
+      expiryOffset = 330;
     } else if (nearExpiryConfig.has(p.product_code)) {
       const cfg = nearExpiryConfig.get(p.product_code);
       importQty = cfg.remainQty + cfg.slowSales;
+      mfgOffset = cfg.mfgOffset;
       expiryOffset = cfg.expOffset;
     } else if (expiredCodes.has(p.product_code)) {
       importQty = 20;
-      expiryOffset = -4;
+      mfgOffset = -370;
+      expiryOffset = -5;
     }
 
-    // NCC chính (giá rẻ hơn) có tỷ lệ hàng lỗi nhỏ ~6%
+    // Lần nhập kỳ trước (~4 tháng trước) cho nhóm đồ khô để có lịch sử đối chiếu thực tế
+    if (rainyAutoBufferTarget.has(p.product_code)) {
+      await createCompletedImport({
+        supplierId: supSecondary,
+        dateOffset: -120,
+        items: [{ product: p, qty: importQty, price: contractPrice, mfgOffset: -150, expiryOffset: 210 }],
+        note: 'Đợt nhập dự trữ 4 tháng trước (lịch sử kho)',
+        rejectRatio: 0,
+      });
+    }
+
+    // Lần nhập gần nhất (NCC chính giá tốt hơn, có tỷ lệ lỗi QC ~6%)
     const r1 = await createCompletedImport({
       supplierId: supPrimary,
       dateOffset: -32,
-      items: [{ product: p, qty: importQty, price: contractPrice, expiryOffset }],
-      note: 'Nhập đầu kỳ từ NCC chính',
-      rejectRatio: 0.06,
+      items: [{ product: p, qty: importQty, price: contractPrice, mfgOffset, expiryOffset }],
+      note: 'Đợt nhập gần nhất từ NCC chính',
+      rejectRatio: rainyAutoBufferTarget.has(p.product_code) ? 0 : 0.06,
     });
 
     const lot1 = r1.details[0];
@@ -182,59 +207,63 @@ async function seedDemoAI() {
       sellPrice: Number(p.unit_price || contractPrice * 1.15),
     });
 
-    // Với SP thường: nhập thêm 1 lô từ NCC nội thành thứ 2 (QC đạt 100%, chất lượng cao!)
-    if (!criticalLowCodes.has(p.product_code) && !nearExpiryConfig.has(p.product_code) && !expiredCodes.has(p.product_code)) {
-      const sup2 = supSecondary || supPrimary;
+    // SP ổn định có thêm lô nhập bổ sung từ NCC nội thành (QC 100%, hạn dài >= 12 tháng)
+    if (!rainyAutoBufferTarget.has(p.product_code) && !criticalLowCodes.has(p.product_code) && !nearExpiryConfig.has(p.product_code) && !expiredCodes.has(p.product_code)) {
       const price2 = Number(p.supplier_prices[1]?.contract_price || contractPrice * 1.07);
+      const isShortLifeCategory = p.product_code === 'BK007' || p.product_code === 'BK008';
       const r2 = await createCompletedImport({
-        supplierId: sup2,
-        dateOffset: -12,
-        items: [{ product: p, qty: 100, price: price2, expiryOffset: 240 }],
-        note: 'Bổ sung định kỳ từ NCC giao nhanh',
+        supplierId: supSecondary,
+        dateOffset: -14,
+        items: [{
+          product: p,
+          qty: 90,
+          price: price2,
+          mfgOffset: -20,
+          expiryOffset: isShortLifeCategory ? 130 : 345,
+        }],
+        note: 'Bổ sung định kỳ từ NCC giao nhanh nội thành',
         rejectRatio: 0,
       });
       lotPool.get(p.id).remaining += r2.details[0].quantity;
     }
   }
 
-  console.log('2) Generating 30-day co-occurring export bundles for Market Basket + Backtesting...');
-  const customers = [
-    'Bách Hóa Xanh Quận 10',
-    'Bách Hóa Xanh Quận 3',
-    'Bách Hóa Xanh Thủ Đức',
-    'Bách Hóa Xanh Bình Thạnh',
-    'Co.op Food Phú Nhuận',
+  console.log('2) Generating 30-day warehouse export history for WMA + Backtesting...');
+  const warehouses = [
+    'Đại lý phân phối Quận 10',
+    'Đại lý phân phối Quận 3',
+    'Kho trung chuyển Thủ Đức',
+    'Cửa hàng liên kết Bình Thạnh',
+    'Đại lý Phú Nhuận',
   ];
 
-  // Các cặp Combo mua kèm thực tế trong siêu thị
-  const bundlePairs = [
-    pickByCodes(['TS001', 'TK007', 'TS006']), // Thịt ba rọi + Tương ớt Chinsu + Rau cải ngọt
-    pickByCodes(['BK001', 'BK008', 'BK002']), // Bia Tiger + Snack Lays + Coca-Cola
-    pickByCodes(['TK002', 'TS004', 'TS007']), // Mì Hảo Hảo + Trứng gà + Xà lách
-    pickByCodes(['TS002', 'TK007', 'TK004']), // Đùi gà CP + Tương ớt + Dầu ăn
-    pickByCodes(['BK004', 'BK007']),          // Sữa Vinamilk + Bánh quy Cosy
-    pickByCodes(['TK001', 'TK003', 'TK006']), // Gạo ST25 + Nước mắm + Hạt nêm
+  const dispatchGroups = [
+    pickByCodes(['TK002', 'TK001', 'TK007']),
+    pickByCodes(['BK001', 'BK002', 'BK003']),
+    pickByCodes(['TK003', 'TK005', 'TK006']),
+    pickByCodes(['BK005', 'MP001', 'MP003']),
   ].filter((g) => g.length >= 2);
 
   for (let dayOffset = -29; dayOffset <= -1; dayOffset++) {
     const isRecent7 = dayOffset >= -7;
 
-    // Xuất các đơn Combo để thuật toán Market Basket bắt được Support/Confidence/Lift thật!
-    for (let bIdx = 0; bIdx < bundlePairs.length; bIdx++) {
-      // Đảm bảo mỗi combo xuất hiện nhiều lần trong tháng
+    for (let bIdx = 0; bIdx < dispatchGroups.length; bIdx++) {
       if ((Math.abs(dayOffset) + bIdx) % 2 !== 0 && !isRecent7) continue;
 
-      const bundle = bundlePairs[bIdx];
-      const comboLines = [];
-      for (const prod of bundle) {
+      const group = dispatchGroups[bIdx];
+      const lines = [];
+      for (const prod of group) {
         const info = lotPool.get(prod.id);
         if (!info || info.remaining <= 0) continue;
 
         let qty = isRecent7 ? 2 : 1;
-        if (criticalLowCodes.has(prod.product_code)) {
-          // Giữ lại đúng 3-6 đơn vị cho SP nguy cơ 48h!
+        if (rainyAutoBufferTarget.has(prod.product_code)) {
+          const cfg = rainyAutoBufferTarget.get(prod.product_code);
+          if (info.remaining <= cfg.targetRemain) continue;
+          qty = Math.min(isRecent7 ? 4 : 3, info.remaining - cfg.targetRemain);
+        } else if (criticalLowCodes.has(prod.product_code)) {
           if (info.remaining <= 5) continue;
-          qty = Math.min(2, info.remaining - 4);
+          qty = Math.min(3, info.remaining - 4);
         } else if (nearExpiryConfig.has(prod.product_code)) {
           const cfg = nearExpiryConfig.get(prod.product_code);
           if (info.remaining <= cfg.remainQty) continue;
@@ -244,29 +273,35 @@ async function seedDemoAI() {
         }
 
         if (qty > 0) {
-          comboLines.push({ productId: prod.id, lotId: info.lotId, qty, price: info.sellPrice });
+          lines.push({ productId: prod.id, lotId: info.lotId, qty, price: info.sellPrice });
           info.remaining -= qty;
         }
       }
 
-      if (comboLines.length >= 2) {
+      if (lines.length >= 2) {
         await createCompletedExport({
           dateOffset: dayOffset,
-          customerName: customers[Math.abs(dayOffset + bIdx) % customers.length],
-          lines: comboLines,
-          note: `Đơn xuất phân phối hỗn hợp ngày ${dayOffset}`,
+          customerName: warehouses[Math.abs(dayOffset + bIdx) % warehouses.length],
+          lines,
+          note: `Phiếu xuất kho phân phối ngày ${dayOffset}`,
         });
       }
     }
 
-    // Xuất bổ sung đều cho các SP còn lại để Backtest MAE/MAPE có nhiều mẫu ổn định
     const miscLines = [];
     for (const p of products) {
       if (expiredCodes.has(p.product_code) || nearExpiryConfig.has(p.product_code)) continue;
       const info = lotPool.get(p.id);
       if (!info) continue;
 
-      if (criticalLowCodes.has(p.product_code)) {
+      if (rainyAutoBufferTarget.has(p.product_code)) {
+        const cfg = rainyAutoBufferTarget.get(p.product_code);
+        if (info.remaining > cfg.targetRemain) {
+          const take = Math.min(4, info.remaining - cfg.targetRemain);
+          miscLines.push({ productId: p.id, lotId: info.lotId, qty: take, price: info.sellPrice });
+          info.remaining -= take;
+        }
+      } else if (criticalLowCodes.has(p.product_code)) {
         if (info.remaining > 5) {
           const take = Math.min(2, info.remaining - 4);
           miscLines.push({ productId: p.id, lotId: info.lotId, qty: take, price: info.sellPrice });
@@ -281,18 +316,18 @@ async function seedDemoAI() {
     if (miscLines.length > 0) {
       await createCompletedExport({
         dateOffset: dayOffset,
-        customerName: customers[Math.abs(dayOffset) % customers.length],
+        customerName: warehouses[Math.abs(dayOffset) % warehouses.length],
         lines: miscLines,
-        note: `Xuất bán lẻ bổ sung ngày ${dayOffset}`,
+        note: `Xuất phân phối bổ sung ngày ${dayOffset}`,
       });
     }
   }
 
-  console.log('3) Seeding 1 active IN_TRANSIT receipt (to demo HOLD_ORDER anti-duplicate) & Learned AI Feedback...');
-  const holdTarget = products.find((p) => p.product_code === 'TS003') || products[2];
+  console.log('3) Seeding 1 active IN_TRANSIT receipt (PN_IN_TRANSIT_01 for HOLD_ORDER) & Learned AI Feedback...');
+  const holdTarget = byCode.get('BK002') || products[8];
   if (holdTarget) {
     const holdSup = holdTarget.supplier_prices[0]?.supplier_id || suppliers[0].id;
-    const holdPrice = Number(holdTarget.supplier_prices[0]?.contract_price || 85000);
+    const holdPrice = Number(holdTarget.supplier_prices[0]?.contract_price || 168000);
     await prisma.importReceipt.create({
       data: {
         receipt_code: 'PN_IN_TRANSIT_01',
@@ -302,7 +337,7 @@ async function seedDemoAI() {
         shipping_started_at: daysFromNow(-1),
         estimated_delivery_days: 1,
         total_amount: 40 * holdPrice,
-        note: 'Đơn đang giao về kho (dùng kiểm chứng AI tự động HOLD_ORDER không đặt trùng)',
+        note: 'Đơn đang giao về kho (kiểm chứng AI tự động HOLD_ORDER không đặt trùng)',
         created_by: admin.id,
         details: {
           create: [{ product_id: holdTarget.id, quantity: 40, expected_quantity: 40, unit_price: holdPrice }],
@@ -312,19 +347,18 @@ async function seedDemoAI() {
   }
 
   const sampleFeedback = [
-    { feature_type: 'REPLENISHMENT', product_id: products[0]?.id, supplier_id: suppliers[2]?.id, scenario: 'NORMAL', user_action: 'MODIFIED', recommended_value: '45', final_value: '45', note: 'Thủ kho đổi sang NCC nội thành giao nhanh (#2)', user_id: admin.id },
-    { feature_type: 'REPLENISHMENT', product_id: products[9]?.id, supplier_id: suppliers[2]?.id, scenario: 'RAINY_SEASON', user_action: 'MODIFIED', recommended_value: '60', final_value: '55', note: 'Chọn NCC giao nhanh nội thành và giảm nhẹ lượng nhập', user_id: admin.id },
-    { feature_type: 'REPLENISHMENT', product_id: products[16]?.id, supplier_id: suppliers[1]?.id, scenario: 'WEEKEND_PEAK', user_action: 'ACCEPTED', recommended_value: '50', final_value: '50', note: 'Chấp nhận khuyến nghị AI Top #1', user_id: admin.id },
-    { feature_type: 'LIQUIDATION', product_id: products[1]?.id, supplier_id: suppliers[9]?.id, scenario: 'RAINY_SEASON', user_action: 'ACCEPTED', recommended_value: '30', final_value: '30', note: 'Lập phiếu xuất giải phóng FEFO', user_id: admin.id },
-    { feature_type: 'SUPPLIER_RANK', product_id: products[0]?.id, supplier_id: suppliers[2]?.id, scenario: 'RAINY_SEASON', user_action: 'ACCEPTED', recommended_value: 'NCC Nội thành (#1)', final_value: 'NCC Nội thành (#1)', note: 'Ưu tiên giao nhanh 1 ngày', user_id: admin.id },
-    { feature_type: 'LIQUIDATION', product_id: products[22]?.id, supplier_id: suppliers[6]?.id, scenario: 'RAINY_SEASON', user_action: 'ACCEPTED', recommended_value: '20', final_value: '20', note: 'Đẩy xuất lô bánh dễ ẩm', user_id: admin.id },
+    { feature_type: 'REPLENISHMENT', product_id: byCode.get('TK002')?.id || products[1]?.id, supplier_id: suppliers[2]?.id, scenario: 'NORMAL', user_action: 'MODIFIED', recommended_value: '45', final_value: '45', note: 'Chủ kho đổi sang NCC nội thành giao nhanh (#2)', user_id: admin.id },
+    { feature_type: 'REPLENISHMENT', product_id: byCode.get('TK001')?.id || products[0]?.id, supplier_id: suppliers[2]?.id, scenario: 'RAINY_SEASON', user_action: 'MODIFIED', recommended_value: '40', final_value: '38', note: 'Ưu tiên NCC giao nhanh nội thành vào mùa mưa', user_id: admin.id },
+    { feature_type: 'REPLENISHMENT', product_id: byCode.get('BK001')?.id || products[8]?.id, supplier_id: suppliers[1]?.id, scenario: 'WEEKEND_PEAK', user_action: 'ACCEPTED', recommended_value: '50', final_value: '50', note: 'Chấp nhận khuyến nghị AI Top #1', user_id: admin.id },
+    { feature_type: 'LIQUIDATION', product_id: byCode.get('BK004')?.id || products[11]?.id, supplier_id: suppliers[4]?.id, scenario: 'NORMAL', user_action: 'ACCEPTED', recommended_value: '5', final_value: '5', note: 'Duyệt giảm 5% (25.000đ/thùng 500k) cho lô sữa còn ~3 tháng', user_id: admin.id },
+    { feature_type: 'LIQUIDATION', product_id: byCode.get('BK007')?.id || products[14]?.id, supplier_id: suppliers[6]?.id, scenario: 'RAINY_SEASON', user_action: 'MODIFIED', recommended_value: '0', final_value: '12', note: 'Hàng bánh quy HSD 5 tháng (< 10 tháng): chủ kho tự chốt giảm 12%', user_id: admin.id },
   ];
 
   for (const fb of sampleFeedback) {
     await prisma.aiFeedbackLog.create({ data: fb });
   }
 
-  console.log('[OK] Demo AI Recommender dataset seeded successfully!');
+  console.log('[OK] Demo AI Warehouse dataset seeded successfully!');
 }
 
 seedDemoAI()

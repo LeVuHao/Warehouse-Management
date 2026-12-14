@@ -15,6 +15,7 @@ router.post('/alerts/send-email', requireAdmin, inventoryController.sendLowStock
 router.get('/alerts/ai-liquidation', requireAdmin, inventoryController.getAiLiquidationAdvice);
 router.get('/stats', inventoryController.getStats);
 router.get('/lots/:productId', inventoryController.getProductLots);
+router.patch('/lots/:detailId/expiry', requireAdmin, inventoryController.updateLotExpiry);
 router.get('/returnable-products', inventoryController.getReturnableProducts);
 router.get('/bell-notifications', inventoryController.getBellNotifications);
 router.get('/replenishments/suggestions', inventoryController.getReplenishmentSuggestions);

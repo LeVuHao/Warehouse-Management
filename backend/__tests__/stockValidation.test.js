@@ -11,6 +11,7 @@ const {
   rankSuppliersForProduct,
   computePreferencesFromLogs,
   evaluateAutonomousDecision,
+  computeExpiryDiscountRule,
 } = require('../services/inventoryForecastService');
 
 describe('validateImportItem', () => {
@@ -86,7 +87,7 @@ describe('resolveScenarioConfig', () => {
 
   test('differentiates dry stockpile vs humidity sensitive roles in RAINY_SEASON', () => {
     const dry = getSeasonalProductRole({ category: 'Thực phẩm khô và Nhu yếu phẩm', name: 'Mì Hảo Hảo' });
-    const humid = getSeasonalProductRole({ category: 'Thực phẩm tươi sống', name: 'Bánh quy bơ' });
+    const humid = getSeasonalProductRole({ category: 'Đồ uống và bánh kẹo', name: 'Bánh quy Cosy' });
     expect(dry.role).toBe('DRY_STOCKPILE');
     expect(dry.rainyDemandFactor).toBeGreaterThan(1.0);
     expect(humid.role).toBe('HUMIDITY_SENSITIVE');
@@ -172,5 +173,41 @@ describe('evaluateAutonomousDecision', () => {
     });
     expect(res.decision_mode).toBe('HOLD_ORDER');
     expect(res.quantity_stance).toBe('BUY_NONE');
+  });
+
+  test('triggers RAINY_SEASON 10% buffer AUTO_ORDER of lastImportQty when dry staple stock <= 20%', () => {
+    const res = evaluateAutonomousDecision({
+      currentStock: 14,
+      incomingStock: 0,
+      dynamicROP: 35,
+      daysToStockout: 1.8,
+      bestSup: { supplier_name: 'Masan', total_score: 90 },
+      seasonal: { role: 'DRY_STOCKPILE' },
+      shelfFreeCapacity: 300,
+      dailyDemandAdj: 8,
+      suggestedQty: 80,
+      isBelowROP: true,
+      scenarioKey: 'RAINY_SEASON',
+      lastImportQty: 100,
+    });
+    expect(res.decision_mode).toBe('AUTO_ORDER');
+    expect(res.auto_rule).toBe('RAINY_10PCT_BUFFER');
+    expect(res.recommended_auto_qty).toBe(10);
+  });
+});
+
+describe('computeExpiryDiscountRule', () => {
+  test('applies 5% discount at 3-month window (~85d) for >= 10-month shelf life products', () => {
+    const res = computeExpiryDiscountRule({ days_until_expiry: 85, total_shelf_life_days: 365 });
+    expect(res.is_long_shelf_life).toBe(true);
+    expect(res.discount_pct).toBe(5);
+    expect(res.owner_decide_discount).toBe(false);
+  });
+
+  test('delegates discount decision to warehouse owner for < 10-month shelf life products', () => {
+    const res = computeExpiryDiscountRule({ days_until_expiry: 25, total_shelf_life_days: 150 });
+    expect(res.is_long_shelf_life).toBe(false);
+    expect(res.owner_decide_discount).toBe(true);
+    expect(res.discount_pct).toBe(0);
   });
 });

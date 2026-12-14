@@ -9,11 +9,13 @@ const {
   getProductWeightedVelocityMap,
   getSupplierQualityMap,
   getIncomingStockMap,
+  getLastImportQtyMap,
   getZoneShelfCapacityMap,
   learnWarehousePreferences,
   rankSuppliersForProduct,
   evaluateAutonomousDecision,
   computeExpiryRiskIndex,
+  computeExpiryDiscountRule,
   calculateDynamicInventoryRisk,
   executeAutonomousReplenishments,
   generateRunoutForecast,
@@ -274,13 +276,16 @@ exports.getAlerts = async (req, res) => {
     const expiringSoonRaw = await prisma.$queryRaw`
       SELECT vls.lot_id::int, vls.product_id::int, vls.product_code, vls.product_name,
              COALESCE(vls.batch_code, 'LOT-' || regexp_replace(vls.receipt_code, '^PN', '') || '-' || vls.lot_id::text) AS batch_code,
-             vls.expiry_date, vls.current_lot_stock::int,
+             vls.expiry_date, id_raw.mfg_date,
+             GREATEST(0, (vls.expiry_date - COALESCE(id_raw.mfg_date, vls.import_date)))::int AS total_shelf_life_days,
+             vls.current_lot_stock::int,
              vls.available_lot_stock::int, vls.unit, vls.supplier_id::int,
              s.name AS supplier_name,
              vls.unit_price::float,
              (vls.expiry_date - CURRENT_DATE)::int AS days_until_expiry,
              p.min_days_to_sell::int, p.expiry_warning_days::int
       FROM v_lot_stock vls
+      JOIN import_details id_raw ON id_raw.id = vls.lot_id
       JOIN products p ON p.id = vls.product_id
       LEFT JOIN suppliers s ON s.id = vls.supplier_id
       WHERE vls.expiry_date IS NOT NULL
@@ -290,17 +295,19 @@ exports.getAlerts = async (req, res) => {
       ORDER BY vls.expiry_date ASC
     `;
 
-    // Lấy tốc độ bán WMA + Trend 30 ngày cho toàn bộ sản phẩm
     const rawScenario = req.query.scenario || req.headers['x-scenario'] || 'NORMAL';
     const scenarioCfg = resolveScenarioConfig(rawScenario);
     const velocityMap = await getProductWeightedVelocityMap(prisma);
 
-    // Tính ExpiryRiskIndex cho từng lô (sửa lỗi: không có lịch sử bán => D = 0.1/ngày => CRITICAL)
     const expiringSoon = expiringSoonRaw.map(lot => {
       const pId = Number(lot.product_id);
       const velStats = velocityMap.get(pId);
       const hasSalesHistory = Boolean(velStats && velStats.wmaVelocity > 0);
       const riskData = computeExpiryRiskIndex(lot, velStats?.wmaVelocity || 0, hasSalesHistory, scenarioCfg.key);
+      const discRule = computeExpiryDiscountRule({
+        days_until_expiry: Number(lot.days_until_expiry),
+        total_shelf_life_days: Number(lot.total_shelf_life_days || 365),
+      });
       return {
         ...Object.fromEntries(Object.entries(lot).map(([k, v]) => {
           if (v instanceof Date) return [k, v.toISOString().split('T')[0]];
@@ -308,6 +315,7 @@ exports.getAlerts = async (req, res) => {
           return [k, v];
         })),
         ...riskData,
+        ...discRule,
       };
     });
 
@@ -398,12 +406,15 @@ exports.getAiLiquidationAdvice = async (req, res) => {
     const expiringSoonRaw = await prisma.$queryRaw`
       SELECT vls.lot_id::int, vls.product_id::int, vls.product_code, vls.product_name,
              COALESCE(vls.batch_code, 'LOT-' || regexp_replace(vls.receipt_code, '^PN', '') || '-' || vls.lot_id::text) AS batch_code,
-             vls.expiry_date, vls.available_lot_stock::int, vls.unit,
+             vls.expiry_date, id_raw.mfg_date,
+             GREATEST(0, (vls.expiry_date - COALESCE(id_raw.mfg_date, vls.import_date)))::int AS total_shelf_life_days,
+             vls.available_lot_stock::int, vls.unit,
              vls.supplier_id::int, s.name AS supplier_name,
              vls.unit_price::float,
              (vls.expiry_date - CURRENT_DATE)::int AS days_until_expiry,
              p.min_days_to_sell::int, p.expiry_warning_days::int
       FROM v_lot_stock vls
+      JOIN import_details id_raw ON id_raw.id = vls.lot_id
       JOIN products p ON p.id = vls.product_id
       LEFT JOIN suppliers s ON s.id = vls.supplier_id
       WHERE vls.expiry_date IS NOT NULL
@@ -411,7 +422,7 @@ exports.getAiLiquidationAdvice = async (req, res) => {
         AND vls.expiry_date >= CURRENT_DATE
         AND vls.available_lot_stock > 0
       ORDER BY vls.expiry_date ASC
-      LIMIT 20
+      LIMIT 25
     `;
 
     if (!expiringSoonRaw.length) {
@@ -426,9 +437,14 @@ exports.getAiLiquidationAdvice = async (req, res) => {
       const pId = Number(lot.product_id);
       const qty = Number(lot.available_lot_stock);
       const daysLeft = Number(lot.days_until_expiry);
+      const totalShelfLife = Number(lot.total_shelf_life_days || 365);
       const velStats = velMap.get(pId);
       const hasSalesHistory = Boolean(velStats && velStats.wmaVelocity > 0);
       const riskData = computeExpiryRiskIndex(lot, velStats?.wmaVelocity || 0, hasSalesHistory, scenarioCfg.key);
+      const discRule = computeExpiryDiscountRule({
+        days_until_expiry: daysLeft,
+        total_shelf_life_days: totalShelfLife,
+      });
       const potential_loss = qty * Number(lot.unit_price || 0);
       return {
         lot_id: Number(lot.lot_id),
@@ -440,6 +456,11 @@ exports.getAiLiquidationAdvice = async (req, res) => {
         supplier_name: lot.supplier_name || 'Nhà cung cấp',
         unit: lot.unit,
         days_until_expiry: daysLeft,
+        total_shelf_life_days: totalShelfLife,
+        shelf_life_months: discRule.shelf_life_months,
+        is_long_shelf_life: discRule.is_long_shelf_life,
+        owner_decide_discount: discRule.owner_decide_discount,
+        policy_label: discRule.policy_label,
         available_qty: qty,
         unit_price: Number(lot.unit_price || 0),
         potential_loss: parseFloat(potential_loss.toFixed(0)),
@@ -451,7 +472,12 @@ exports.getAiLiquidationAdvice = async (req, res) => {
         seasonal_badge: riskData.seasonal_badge,
         xai_formula: riskData.xai_formula,
       };
-    }).filter(l => l.risk_level === 'CRITICAL' || l.risk_level === 'HIGH');
+    }).filter(l =>
+      l.risk_level === 'CRITICAL' ||
+      l.risk_level === 'HIGH' ||
+      l.owner_decide_discount ||
+      (l.is_long_shelf_life && l.days_until_expiry <= 90)
+    );
 
     if (!enrichedLotsRaw.length) {
       return res.json({ advice: [], ai_engine: 'rule-based-fallback', message: 'Chưa có lô hàng nào ở mức nguy cơ CRITICAL hoặc HIGH.' });
@@ -863,20 +889,22 @@ exports.sendLowStockEmail = async (req, res) => {
 // ── Gemini AI: Gợi ý đặt hàng bổ sung thông minh (Chuỗi cung ứng + AI) ──────
 exports.getAiReplenishmentSuggestions = async (req, res) => {
   try {
-    // 1. Lấy danh sách sản phẩm tồn kho thấp
-    let lowStockRows = [];
+    const rawScenario = req.query.scenario || req.headers['x-scenario'] || 'NORMAL';
+    const scenarioCfg = resolveScenarioConfig(rawScenario);
+    const isRainySeason = scenarioCfg.key === 'RAINY_SEASON';
+
+    // 1. Lấy toàn bộ danh sách sản phẩm từ v_stock_balance để bao gồm cả hàng thiếu dưới min_stock, hàng đang về & đồ khô đạt ngưỡng 20% mùa mưa
+    let allRows = [];
     try {
-      lowStockRows = await prisma.$queryRaw`
+      allRows = await prisma.$queryRaw`
         SELECT "product_id", "product_code", "product_name", "unit", "category",
                "min_stock"::int, "current_stock"::int,
                ("min_stock" - "current_stock")::int AS "shortage"
         FROM "v_stock_balance"
-        WHERE "current_stock" < "min_stock"
         ORDER BY "shortage" DESC
-        LIMIT 20
       `;
     } catch {
-      lowStockRows = await prisma.$queryRaw`
+      allRows = await prisma.$queryRaw`
         SELECT
           p.id            AS product_id,
           p.product_code  AS product_code,
@@ -884,7 +912,8 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
           p.unit          AS unit,
           p.category      AS category,
           p.min_stock,
-          COALESCE(SUM(id2.quantity - COALESCE(ed.exported, 0)), 0) AS current_stock
+          COALESCE(SUM(id2.quantity - COALESCE(ed.exported, 0)), 0) AS current_stock,
+          (p.min_stock - COALESCE(SUM(id2.quantity - COALESCE(ed.exported, 0)), 0)) AS shortage
         FROM products p
         LEFT JOIN import_details id2 ON id2.product_id = p.id
           AND EXISTS (SELECT 1 FROM import_receipts ir WHERE ir.id = id2.receipt_id AND ir.status = 'COMPLETED')
@@ -896,27 +925,15 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
         ) ed ON ed.product_id = p.id
         WHERE p.is_active = true
         GROUP BY p.id, p.product_code, p.name, p.unit, p.category, p.min_stock
-        HAVING COALESCE(SUM(id2.quantity - COALESCE(ed.exported, 0)), 0) < p.min_stock
-        ORDER BY (p.min_stock - COALESCE(SUM(id2.quantity - COALESCE(ed.exported, 0)), 0)) DESC
-        LIMIT 20
+        ORDER BY shortage DESC
       `;
     }
 
-    if (!lowStockRows || lowStockRows.length === 0) {
-      return res.json({
-        message: 'Kho hàng an toàn: Không có sản phẩm nào chạm ngưỡng tồn kho tối thiểu.',
-        low_stock_count: 0,
-        suggestions: [],
-      });
-    }
-
-    const productIds = lowStockRows.map((r) => Number(r.product_id));
-
-    // 2. Lấy tốc độ xuất WMA, QC NCC, Tồn đang về, Sức chứa kệ & Hồ sơ học tập của Kho
     const [
       velocityMap,
       qualityMap,
       incomingMap,
+      lastImportMap,
       zoneCapMap,
       learnedPrefs,
       supplierPrices,
@@ -926,25 +943,42 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
       getProductWeightedVelocityMap(prisma),
       getSupplierQualityMap(prisma),
       getIncomingStockMap(prisma),
+      getLastImportQtyMap(prisma),
       getZoneShelfCapacityMap(prisma),
       learnWarehousePreferences(prisma),
       prisma.supplierProductPrice.findMany({
-        where: { product_id: { in: productIds }, supplier: { is_active: true } },
+        where: { supplier: { is_active: true } },
         include: { supplier: true },
         orderBy: { contract_price: 'asc' },
       }),
       prisma.importDetail.findMany({
-        where: { product_id: { in: productIds }, import_receipt: { status: 'COMPLETED' } },
+        where: { import_receipt: { status: 'COMPLETED' } },
         include: { import_receipt: { include: { supplier: true } } },
         orderBy: { import_receipt: { import_date: 'desc' } },
-        take: 50,
+        take: 60,
       }),
       prisma.supplier.findFirst({ where: { is_active: true }, orderBy: { id: 'asc' } }),
     ]);
 
-    const rawScenario = req.query.scenario || req.headers['x-scenario'] || 'NORMAL';
-    const scenarioCfg = resolveScenarioConfig(rawScenario);
-    const isRainySeason = scenarioCfg.key === 'RAINY_SEASON';
+    const lowStockRows = (allRows || []).filter((r) => {
+      const pId = Number(r.product_id);
+      const stock = Math.max(0, Number(r.current_stock || 0));
+      const minStock = Math.max(1, Number(r.min_stock || 10));
+      const inc = incomingMap.get(pId)?.qty || 0;
+      const lastImp = lastImportMap.get(pId)?.qty || 0;
+      const role = getSeasonalProductRole(r).role;
+      const rainyDryTrigger = isRainySeason && role === 'DRY_STOCKPILE' && lastImp > 0 && stock <= lastImp * 0.20;
+      return stock < minStock || inc > 0 || rainyDryTrigger;
+    }).slice(0, 20);
+
+    if (lowStockRows.length === 0) {
+      return res.json({
+        message: 'Kho hàng an toàn: Không có sản phẩm nào chạm ngưỡng bổ sung hoặc kích hoạt mùa mưa.',
+        low_stock_count: 0,
+        learned_profile: learnedPrefs,
+        suggestions: [],
+      });
+    }
     const now = new Date();
     const dayOfWeek = now.getDay();
     const isWeekendSurge = dayOfWeek === 5 || dayOfWeek === 6 || dayOfWeek === 0;
@@ -962,6 +996,7 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
 
       const incomingInfo = incomingMap.get(pId) || { qty: 0, receipts: [] };
       const incomingStock = incomingInfo.qty;
+      const lastImportInfo = lastImportMap.get(pId) || { qty: 0, date: null, receipt_code: '' };
       const zoneCap = zoneCapMap.get(row.category || 'Chung');
       const shelfFreeCapacity = zoneCap ? zoneCap.free : null;
 
@@ -1005,7 +1040,7 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
         reorderPoint - (currentStock + incomingStock) + Math.ceil(forecastVelocity * coverDays)
       );
       const biasedQty = Math.round(rawNeeded * (learnedPrefs?.order_qty_bias || 1.0));
-      const suggestedQty = shelfFreeCapacity !== null && shelfFreeCapacity > 0
+      const baseSuggestedQty = shelfFreeCapacity !== null && shelfFreeCapacity > 0
         ? Math.min(biasedQty, Math.max(0, shelfFreeCapacity))
         : biasedQty;
 
@@ -1019,9 +1054,12 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
         shelfFreeCapacity,
         dailyDemandAdj: forecastVelocity,
         trendFactor: velStats?.trendFactor || 1.0,
-        suggestedQty,
+        suggestedQty: baseSuggestedQty,
         isBelowROP: currentStock <= reorderPoint,
+        scenarioKey: scenarioCfg.key,
+        lastImportQty: lastImportInfo.qty,
       });
+      const suggestedQty = autoEval.recommended_auto_qty || baseSuggestedQty;
 
       let priority = 'medium';
       if (currentStock === 0 || runoutDays <= leadTimeDays) {
@@ -1046,6 +1084,8 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
         current_stock: currentStock,
         incoming_stock: incomingStock,
         incoming_receipts: incomingInfo.receipts,
+        last_import_qty: lastImportInfo.qty,
+        last_import_receipt: lastImportInfo.receipt_code,
         shelf_free_capacity: shelfFreeCapacity,
         min_stock: minStock,
         shortage,
@@ -1065,6 +1105,7 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
         seasonal_badge: seasonal.badge,
         seasonal_advice: seasonal.rainyAdvice,
         decision_mode: autoEval.decision_mode,
+        auto_rule: autoEval.auto_rule || null,
         decision_label: autoEval.decision_label,
         quantity_stance: autoEval.quantity_stance,
         quantity_stance_label: autoEval.quantity_stance_label,
@@ -1254,6 +1295,35 @@ exports.getAutonomousLogs = async (req, res) => {
   } catch (error) {
     console.error('Error loading autonomous logs:', error);
     return res.status(500).json({ success: false, error: 'Không thể tải nhật ký quyết định tự động của AI.' });
+  }
+};
+
+// PATCH /api/inventory/lots/:detailId/expiry — Chủ kho chỉnh tay HSD / NSX của lô hàng
+exports.updateLotExpiry = async (req, res) => {
+  try {
+    const detailId = Number(req.params.detailId);
+    const { expiry_date, mfg_date } = req.body;
+    if (!detailId || !expiry_date) {
+      return res.status(400).json({ success: false, error: 'Vui lòng nhập ngày hết hạn hợp lệ.' });
+    }
+    const expDateObj = new Date(expiry_date);
+    if (Number.isNaN(expDateObj.getTime())) {
+      return res.status(400).json({ success: false, error: 'Định dạng ngày hết hạn không hợp lệ.' });
+    }
+    const data = { expiry_date: expDateObj };
+    if (mfg_date) {
+      const mfgObj = new Date(mfg_date);
+      if (!Number.isNaN(mfgObj.getTime())) data.mfg_date = mfgObj;
+    }
+
+    const updated = await prisma.importDetail.update({
+      where: { id: detailId },
+      data,
+    });
+    return res.json({ success: true, lot: updated, message: 'Đã cập nhật hạn sử dụng lô hàng.' });
+  } catch (error) {
+    console.error('Error updating lot expiry:', error);
+    return res.status(500).json({ success: false, error: 'Không thể cập nhật hạn sử dụng của lô.' });
   }
 };
 

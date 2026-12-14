@@ -5,6 +5,7 @@ const {
   calculateDynamicInventoryRisk,
   evaluateForecastModel,
   getAiFeedbackStats,
+  computeExpiryDiscountRule,
 } = require('./inventoryForecastService');
 
 const prisma = new PrismaClient();
@@ -33,11 +34,12 @@ async function getWarehouseOverview() {
 
     const expiringLotsRes = await prisma.$queryRaw`
       SELECT COUNT(*)::int as count
-      FROM "v_lot_stock"
-      WHERE "expiry_date" IS NOT NULL
-        AND "expiry_date" >= CURRENT_DATE
-        AND ("expiry_date" - CURRENT_DATE) <= 30
-        AND "available_lot_stock" > 0
+      FROM "v_lot_stock" vls
+      JOIN "products" p ON p.id = vls.product_id
+      WHERE vls."expiry_date" IS NOT NULL
+        AND vls."expiry_date" >= CURRENT_DATE
+        AND (vls."expiry_date" - CURRENT_DATE) <= p.expiry_warning_days
+        AND vls."available_lot_stock" > 0
     `.catch(() => [{ count: 0 }]);
 
     return {
@@ -224,40 +226,30 @@ function getSupplyChainExternalContext(scenario = 'NORMAL') {
 
   if (isRainySeason) {
     weatherBriefing =
-      'Đang trong giai đoạn Mùa mưa & Độ ẩm cao: Khuyến nghị nhập dự phòng nhẹ (+20%) cho nhóm đồ khô tích trữ (mì gói, gạo, gia vị, đồ hộp), đồng thời đẩy bán hoặc giảm giá nhẹ 10–15% nhóm bánh quy, đường và thực phẩm tươi nhạy ẩm.';
+      'Đang trong giai đoạn Mùa mưa & Độ ẩm cao: Với đồ khô thiết yếu (mì, gạo, gia vị...) tồn <= 20% lần nhập gần nhất, AI tự động tạo phiếu nhập đệm 10% để giữ hàng dự trữ; còn bánh quy/snack/đường nhạy ẩm chỉ nhập chu kỳ ngắn 5 ngày.';
   } else if (isWeekendScenario) {
     weatherBriefing =
-      'Dự báo cuối tuần thời tiết thuận lợi cho mua sắm gia đình. Sức mua bia, nước giải khát và thực phẩm tươi sống dự kiến tăng +35% so với ngày thường.';
+      'Dự báo cuối tuần nhu cầu đồ uống và bánh kẹo tăng +30% đến +35% so với ngày thường.';
   }
 
   const corridors = [
     {
-      route: 'Lâm Đồng (Đà Lạt) ➔ TP.HCM',
-      products: 'Rau củ quả tươi, cà chua, xà lách (nhạy độ ẩm)',
-      risk_level: isRainySeason
-        ? '🟡 Cần đẩy bán sớm — Độ ẩm cao dễ giảm chất lượng & giao chậm ~0.5 ngày'
-        : '🟢 Ổn định',
-      reason: isRainySeason
-        ? 'Độ ẩm mùa mưa ảnh hưởng trực tiếp tới hạn sử dụng thực phẩm tươi; ưu tiên xuất FEFO & không nhập quá dày.'
-        : 'Tuyến cung ứng Đà Lạt ➔ TP.HCM hoạt động ổn định.',
-    },
-    {
       route: 'Đồng bằng Sông Cửu Long (Long An, Tiền Giang) ➔ TP.HCM',
       products: 'Gạo ST25, nông sản khô tích trữ',
-      risk_level: isRainySeason ? '🟡 Giao chậm nhẹ ~0.5 ngày (nên nhập dự phòng +20%)' : '🟢 Ổn định',
+      risk_level: isRainySeason ? '🟡 Giao chậm nhẹ ~0.5 ngày (kích hoạt đệm 10%)' : '🟢 Ổn định',
       reason: isRainySeason
-        ? 'Nhu cầu tích trữ đồ khô mùa mưa tăng nhẹ, nên bổ sung an toàn trước khi mưa kéo dài.'
+        ? 'Nhu cầu dự trữ đồ khô tăng vào mùa mưa; AI tự động nhập trước 10% lần nhập gần nhất nếu tồn xuống thấp.'
         : 'Hành lang vận tải miền Tây thông suốt, giao chuẩn 1–2 ngày.',
     },
     {
       route: 'Đồng Nai & Bình Dương ➔ TP.HCM',
-      products: 'Thịt heo CP, gà CP, đồ uống, thực phẩm chế biến',
+      products: 'Đồ uống đóng lon, sữa hộp, gia vị đóng gói',
       risk_level: '🟢 Ổn định (1–2 ngày)',
-      reason: 'Khoảng cách gần (~30–40km), nhà cung cấp đối tác phản ứng nhanh và có phương án dự phòng.',
+      reason: 'Khoảng cách ~20–35km, nhà cung cấp đối tác đáp ứng tốt.',
     },
     {
-      route: 'Nội thành TP.HCM (Tân Bình, Q7, Thủ Đức)',
-      products: 'Mì Hảo Hảo (Acecook), Sữa Vinamilk, Masan, Kinh Đô',
+      route: 'Nội thành TP.HCM (Tân Bình, Q1, Q7, Thủ Đức)',
+      products: 'Mì Hảo Hảo (Acecook), Sữa Vinamilk, Masan, KIDO (Bánh quy/Dầu ăn)',
       risk_level: '🟢 Rất nhanh (0.5–1 ngày)',
       reason: 'Các kho/nhà máy trong bán kính 15km, AI ưu tiên chấm điểm cao khi cần bù hàng gấp.',
     },
@@ -329,15 +321,17 @@ async function buildValidActions(riskAnalysis, expiringLots, externalContext) {
   const sellableExpiring = expiringLots.filter((l) => l.days_left >= 0 && l.quantity > 0);
   if (sellableExpiring.length > 0) {
     const topLot = sellableExpiring[0];
-    const discountPrice = Math.round((topLot.unit_price || 0) * (topLot.days_left <= 7 ? 0.6 : 0.75));
+    const discRule = computeExpiryDiscountRule({ days_until_expiry: topLot.days_left, total_shelf_life_days: 365 });
+    const pct = discRule.discount_pct || 0;
+    const discountPrice = Math.round((topLot.unit_price || 0) * (1 - pct / 100));
     actions.push({
       id: 'act-export-liquidation',
       type: 'create_export',
       title: `⚡ Xuất xả hàng FEFO: ${topLot.product_name}`,
-      description: `Lô ${topLot.batch_code} (còn ${topLot.days_left} ngày) — Gợi ý giảm ${topLot.days_left <= 7 ? '40%' : '25%'} thu hồi vốn`,
+      description: `Lô ${topLot.batch_code} (còn ${topLot.days_left} ngày) — Gợi ý giảm ${pct}% thu hồi vốn`,
       draftData: {
         reason: 'SELL',
-        customerName: 'Đại lý xả hàng nhanh / Bách Hóa Xanh Outlet',
+        customerName: 'Đại lý phân phối xả hàng nhanh',
         note: `Xuất xả hàng ưu tiên FEFO lô ${topLot.batch_code} (còn ${topLot.days_left} ngày) - Đề xuất AI Copilot`,
         items: [
           {

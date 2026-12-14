@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   AlertTriangle, CalendarClock, Clock, Loader2, ShieldAlert,
-  TrendingDown, Trash2, Sparkles, TrendingUp, Tag, ArrowLeftRight, XCircle, FilePlus, Cpu,
+  TrendingDown, Trash2, Sparkles, TrendingUp, Tag, ArrowLeftRight, XCircle, FilePlus, Cpu, Edit3, Check, X,
 } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuthStore } from '@/store/useAuthStore';
@@ -64,10 +64,12 @@ function RiskGauge({ score = 0 }) {
 
 // ── Action type label ─────────────────────────────────────────────────────────
 const ACTION_CONFIG = {
-  EMERGENCY_SELL:      { label: 'Xả khẩn cấp',   icon: XCircle,       cls: 'bg-red-50 text-red-700' },
-  RETURN_OR_DISCOUNT:  { label: 'Trả / Chiết khấu', icon: ArrowLeftRight, cls: 'bg-orange-50 text-orange-700' },
-  PROMOTIONAL_DISCOUNT:{ label: 'Khuyến mãi',    icon: Tag,            cls: 'bg-yellow-50 text-yellow-700' },
-  DISPOSE:             { label: 'Tiêu hủy',       icon: Trash2,         cls: 'bg-slate-100 text-slate-600' },
+  EARLY_DISCOUNT_5:     { label: 'Giảm sớm 5% (~3 tháng)', icon: Tag,            cls: 'bg-emerald-50 text-emerald-700 border border-emerald-200' },
+  OWNER_DECIDE:         { label: 'Chủ kho tự quyết %',    icon: Edit3,          cls: 'bg-purple-50 text-purple-700 border border-purple-200' },
+  EMERGENCY_SELL:       { label: 'Xả khẩn cấp',           icon: XCircle,        cls: 'bg-red-50 text-red-700' },
+  RETURN_OR_DISCOUNT:   { label: 'Trả / Chiết khấu',      icon: ArrowLeftRight, cls: 'bg-orange-50 text-orange-700' },
+  PROMOTIONAL_DISCOUNT: { label: 'Khuyến mãi',            icon: Tag,            cls: 'bg-yellow-50 text-yellow-700' },
+  DISPOSE:              { label: 'Tiêu hủy',              icon: Trash2,         cls: 'bg-slate-100 text-slate-600' },
 };
 
 function ActionBadge({ type }) {
@@ -98,6 +100,10 @@ export default function AlertsPage() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiLoaded, setAiLoaded] = useState(false);
   const [showAiPanel, setShowAiPanel] = useState(false);
+  const [customDiscounts, setCustomDiscounts] = useState({});
+  const [editingLotId, setEditingLotId] = useState(null);
+  const [editingExpiryValue, setEditingExpiryValue] = useState('');
+  const [savingExpiry, setSavingExpiry] = useState(false);
 
   const loadAlerts = useCallback(async () => {
     setLoading(true);
@@ -133,10 +139,13 @@ export default function AlertsPage() {
     }
 
     const isReturn = mode === 'RETURN' && item.supplier_id;
+    const rawPct = customDiscounts[item.lot_id] !== undefined ? Number(customDiscounts[item.lot_id]) : Number(item.discount_pct || 0);
+    const effectiveDiscount = Math.max(0, Math.min(90, Number.isNaN(rawPct) ? 0 : rawPct));
     const discountedPrice = Math.max(
       0,
-      Math.round(Number(item.unit_price || 0) * (1 - (Number(item.discount_pct) || 0) / 100))
+      Math.round(Number(item.unit_price || 0) * (1 - effectiveDiscount / 100))
     );
+    const isModifiedByOwner = !isReturn && effectiveDiscount !== Number(item.discount_pct || 0);
 
     const draftItems = [
       {
@@ -151,10 +160,10 @@ export default function AlertsPage() {
     const draft = {
       reason: isReturn ? 'RETURN' : 'SELL',
       supplierId: isReturn ? String(item.supplier_id) : '',
-      customerName: isReturn ? '' : 'Đại lý phân phối xả hàng nhanh / Bách Hóa Xanh Outlet',
+      customerName: isReturn ? '' : 'Đại lý phân phối xả hàng nhanh',
       note: isReturn
         ? `Trả NCC lô cận date ${item.batch_code} (còn ${item.days_until_expiry} ngày) - Đề xuất AI`
-        : `Xuất xả hàng giảm ${item.discount_pct || 30}% lô ${item.batch_code} (còn ${item.days_until_expiry} ngày) - Đề xuất AI`,
+        : `Xuất xả hàng giảm ${effectiveDiscount}% lô ${item.batch_code} (còn ${item.days_until_expiry} ngày)${isModifiedByOwner ? ' - Chủ kho tinh chỉnh' : ' - Đề xuất AI'}`,
       items: draftItems,
     };
 
@@ -164,10 +173,10 @@ export default function AlertsPage() {
         product_id: item.product_id,
         supplier_id: item.supplier_id || null,
         scenario: currentScenario,
-        user_action: 'ACCEPTED',
+        user_action: isModifiedByOwner ? 'MODIFIED' : 'ACCEPTED',
         recommended_value: Number(item.discount_pct || 0),
-        final_value: Number(item.discount_pct || 0),
-        note: `1-Click ${mode} lô ${item.batch_code}`,
+        final_value: effectiveDiscount,
+        note: `1-Click ${mode} lô ${item.batch_code} (giảm ${effectiveDiscount}%)`,
       })
       .catch(() => {});
 
@@ -208,7 +217,13 @@ export default function AlertsPage() {
       const res = await api.get('/inventory/alerts/ai-liquidation', {
         params: { scenario: currentScenario },
       });
-      setAiAdvice(res.data?.advice || []);
+      const list = res.data?.advice || [];
+      setAiAdvice(list);
+      const initDisc = {};
+      list.forEach((it) => {
+        initDisc[it.lot_id] = it.discount_pct ?? 0;
+      });
+      setCustomDiscounts(initDisc);
       setAiEngine(res.data?.ai_engine || 'rule-based-fallback');
       setAiLoaded(true);
     } catch (err) {
@@ -216,6 +231,24 @@ export default function AlertsPage() {
       setAiAdvice([]);
     } finally {
       setAiLoading(false);
+    }
+  };
+
+  const handleSaveLotExpiry = async (lotId) => {
+    if (!editingExpiryValue) return;
+    setSavingExpiry(true);
+    try {
+      await api.patch(`/inventory/lots/${lotId}/expiry`, { expiry_date: editingExpiryValue });
+      setEditingLotId(null);
+      setEditingExpiryValue('');
+      await loadAlerts();
+      if (showAiPanel) {
+        await loadAiAdvice();
+      }
+    } catch (err) {
+      alert(err.response?.data?.error || 'Không thể cập nhật hạn sử dụng của lô.');
+    } finally {
+      setSavingExpiry(false);
     }
   };
 
@@ -243,7 +276,48 @@ export default function AlertsPage() {
               <td className="px-4 py-3 text-slate-700 max-w-[180px]">{item.product_name}</td>
               <td className="px-4 py-3 font-mono text-xs text-slate-500">{item.batch_code || '—'}</td>
               <td className="px-4 py-3 text-slate-700">
-                {item.expiry_date ? new Date(item.expiry_date).toLocaleDateString('vi-VN') : '—'}
+                {editingLotId === item.lot_id ? (
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="date"
+                      value={editingExpiryValue}
+                      onChange={(e) => setEditingExpiryValue(e.target.value)}
+                      className="rounded border border-cyan-400 px-1.5 py-0.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingExpiry}
+                      onClick={() => handleSaveLotExpiry(item.lot_id)}
+                      className="rounded bg-emerald-600 p-1 text-white hover:bg-emerald-700"
+                      title="Lưu HSD"
+                    >
+                      <Check className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingLotId(null)}
+                      className="rounded bg-slate-200 p-1 text-slate-600 hover:bg-slate-300"
+                      title="Hủy"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <span>{item.expiry_date ? new Date(item.expiry_date).toLocaleDateString('vi-VN') : '—'}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingLotId(item.lot_id);
+                        setEditingExpiryValue(item.expiry_date ? String(item.expiry_date).slice(0, 10) : '');
+                      }}
+                      className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-cyan-700"
+                      title="Chỉnh tay hạn sử dụng"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
               </td>
               <td className="px-4 py-3">
                 <span className={`font-bold ${item.days_until_expiry <= 7 ? 'text-red-600' : item.days_until_expiry <= 15 ? 'text-orange-500' : 'text-yellow-600'}`}>
@@ -319,7 +393,48 @@ export default function AlertsPage() {
               <td className="px-4 py-3 text-slate-700">{item.product_name}</td>
               <td className="px-4 py-3 font-mono text-xs text-slate-500">{item.batch_code || '—'}</td>
               <td className="px-4 py-3 text-slate-700">
-                {item.expiry_date ? new Date(item.expiry_date).toLocaleDateString('vi-VN') : '—'}
+                {editingLotId === item.lot_id ? (
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="date"
+                      value={editingExpiryValue}
+                      onChange={(e) => setEditingExpiryValue(e.target.value)}
+                      className="rounded border border-cyan-400 px-1.5 py-0.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingExpiry}
+                      onClick={() => handleSaveLotExpiry(item.lot_id)}
+                      className="rounded bg-emerald-600 p-1 text-white hover:bg-emerald-700"
+                      title="Lưu HSD"
+                    >
+                      <Check className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingLotId(null)}
+                      className="rounded bg-slate-200 p-1 text-slate-600 hover:bg-slate-300"
+                      title="Hủy"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <span>{item.expiry_date ? new Date(item.expiry_date).toLocaleDateString('vi-VN') : '—'}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingLotId(item.lot_id);
+                        setEditingExpiryValue(item.expiry_date ? String(item.expiry_date).slice(0, 10) : '');
+                      }}
+                      className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-cyan-700"
+                      title="Chỉnh tay hạn sử dụng"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
               </td>
               <td className="px-4 py-3 font-semibold text-slate-700">{item.current_lot_stock}</td>
               <td className="px-4 py-3">
@@ -511,12 +626,22 @@ export default function AlertsPage() {
             </div>
           ) : (
             <div className="divide-y divide-violet-100 dark:divide-slate-800">
-              {aiAdvice.map((item, idx) => (
+              {aiAdvice.map((item, idx) => {
+                const effectivePct = customDiscounts[item.lot_id] !== undefined ? Number(customDiscounts[item.lot_id]) : Number(item.discount_pct || 0);
+                const cleanPct = Math.max(0, Math.min(90, Number.isNaN(effectivePct) ? 0 : effectivePct));
+                const discountedUnit = Math.round(Number(item.unit_price || 0) * (1 - cleanPct / 100));
+                const liveRecovery = Math.round(Number(item.potential_loss || 0) * (1 - cleanPct / 100));
+                return (
                 <div key={`ai-${item.lot_id}-${idx}`} className="flex flex-col lg:flex-row gap-4 p-5 hover:bg-violet-50/50 dark:hover:bg-slate-800/40 transition">
                   {/* Risk gauge */}
                   <div className="flex lg:flex-col items-center gap-2 lg:gap-1 flex-shrink-0">
                     <RiskBadge level={item.risk_level} />
                     <span className="text-xs text-slate-500 dark:text-slate-400 mt-1">{item.days_until_expiry} ngày còn lại</span>
+                    {item.shelf_life_months > 0 && (
+                      <span className="text-[10px] font-semibold text-slate-400">
+                        Vòng đời: {item.shelf_life_months} tháng
+                      </span>
+                    )}
                   </div>
                   {/* Content */}
                   <div className="flex-1 min-w-0">
@@ -524,11 +649,6 @@ export default function AlertsPage() {
                       <span className="font-bold text-slate-800 dark:text-slate-100">{item.product_name}</span>
                       <span className="font-mono text-xs text-slate-400">{item.batch_code}</span>
                       <ActionBadge type={item.action_type} />
-                      {item.discount_pct > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-green-100 dark:bg-green-950/60 px-2.5 py-0.5 text-xs font-bold text-green-700 dark:text-green-300 border border-green-200 dark:border-green-800">
-                          <TrendingUp className="h-3 w-3" /> Chiết khấu {item.discount_pct}%
-                        </span>
-                      )}
                       {item.seasonal_badge && item.seasonal_role && item.seasonal_role !== 'NORMAL' && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 dark:bg-sky-950/60 px-2.5 py-0.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
                           {item.seasonal_badge}
@@ -536,14 +656,42 @@ export default function AlertsPage() {
                       )}
                     </div>
                     <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{item.reason}</p>
+                    {item.action_type !== 'DISPOSE' && (
+                      <div className="mt-2 flex flex-wrap items-center gap-3 rounded-xl border border-emerald-200/80 bg-emerald-50/60 px-3 py-2 text-xs">
+                        <label className="flex items-center gap-1.5 font-semibold text-emerald-900">
+                          <TrendingUp className="h-3.5 w-3.5 text-emerald-700" />
+                          Chỉnh tay % giảm giá:
+                          <input
+                            type="number"
+                            min={0}
+                            max={90}
+                            value={cleanPct}
+                            onChange={(e) =>
+                              setCustomDiscounts((prev) => ({
+                                ...prev,
+                                [item.lot_id]: Math.max(0, Math.min(90, Number(e.target.value || 0))),
+                              }))
+                            }
+                            className="w-16 rounded-lg border border-emerald-300 bg-white px-2 py-0.5 text-center font-bold text-emerald-800 focus:border-emerald-500 focus:outline-none"
+                          />
+                          <span>%</span>
+                        </label>
+                        {item.unit_price > 0 && (
+                          <span className="text-slate-600">
+                            Giá sau giảm: <strong className="text-emerald-800">{discountedUnit.toLocaleString('vi-VN')} đ/{item.unit}</strong>
+                            <span className="text-slate-400 ml-1">(gốc {Number(item.unit_price).toLocaleString('vi-VN')} đ)</span>
+                          </span>
+                        )}
+                      </div>
+                    )}
                     {item.xai_formula && (
                       <p className="mt-1.5 rounded-lg bg-slate-100/80 dark:bg-slate-800/80 px-2.5 py-1 font-mono text-[11px] text-slate-600 dark:text-slate-300">
                         📐 {item.xai_formula}
                       </p>
                     )}
-                    {item.estimated_recovery > 0 && (
+                    {liveRecovery > 0 && (
                       <p className="mt-1.5 text-xs text-green-700 dark:text-green-400 font-semibold">
-                        💰 Thu hồi ước tính: {item.estimated_recovery.toLocaleString('vi-VN')} đ
+                        💰 Thu hồi ước tính: {liveRecovery.toLocaleString('vi-VN')} đ
                         {item.potential_loss > 0 && (
                           <span className="ml-2 text-red-500 font-normal">
                             (Rủi ro mất: {item.potential_loss.toLocaleString('vi-VN')} đ)
@@ -569,7 +717,7 @@ export default function AlertsPage() {
                         </button>
                       ) : (
                         <>
-                          {item.supplier_id && item.action_type === 'RETURN_OR_DISCOUNT' && (
+                          {item.supplier_id && (item.action_type === 'RETURN_OR_DISCOUNT' || item.days_until_expiry <= 30) && (
                             <button
                               type="button"
                               onClick={() => handleCreateLiquidationDraft(item, 'RETURN')}
@@ -583,14 +731,15 @@ export default function AlertsPage() {
                             onClick={() => handleCreateLiquidationDraft(item, 'SELL')}
                             className="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-700 transition shadow-sm"
                           >
-                            <FilePlus className="h-3.5 w-3.5" /> Xả giảm {item.discount_pct}%
+                            <FilePlus className="h-3.5 w-3.5" /> Xả giảm {cleanPct}%
                           </button>
                         </>
                       )}
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

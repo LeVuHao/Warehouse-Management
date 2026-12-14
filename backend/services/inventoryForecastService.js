@@ -75,29 +75,26 @@ function getSeasonalProductRole(product = {}) {
   const cat = String(product.category || '');
 
   if (
-    cat === 'Thực phẩm tươi sống' ||
     name.includes('bánh quy') ||
     name.includes('snack') ||
-    name.includes('đường') ||
-    name.includes('rau') ||
-    name.includes('xà lách')
+    name.includes('đường')
   ) {
     return {
       role: 'HUMIDITY_SENSITIVE',
       badge: 'Nhạy độ ẩm — Mua ít & Xuất sớm',
       rainyDemandFactor: 0.95,
       rainySafetyFactor: 1.0,
-      rainyAdvice: 'Hàng nhạy độ ẩm/date ngắn mùa mưa: chỉ nhập chu kỳ ngắn (5 ngày), ưu tiên xuất FEFO hoặc trả NCC sớm.',
+      rainyAdvice: 'Hàng nhạy độ ẩm/HSD 3–6 tháng vào mùa mưa: chỉ nhập chu kỳ ngắn (5 ngày), ưu tiên xuất FEFO hoặc trả NCC sớm.',
     };
   }
 
   if (cat === 'Thực phẩm khô và Nhu yếu phẩm') {
     return {
       role: 'DRY_STOCKPILE',
-      badge: 'Đồ khô tích trữ (+20%)',
+      badge: 'Đồ khô tích trữ (Đệm 10% mùa mưa)',
       rainyDemandFactor: 1.2,
       rainySafetyFactor: 1.25,
-      rainyAdvice: 'Đồ khô thiết yếu mùa mưa: nhu cầu tích trữ tăng ~20%, ưu tiên nhập dự phòng dài hơn (14 ngày).',
+      rainyAdvice: 'Đồ khô thiết yếu mùa mưa: AI tự động nhập đệm 10% lần nhập gần nhất khi tồn <= 20%, chủ kho kiểm tra và có thể nhập thêm thủ công.',
     };
   }
 
@@ -267,6 +264,43 @@ async function getIncomingStockMap(prismaInstance = prisma) {
     return map;
   } catch (err) {
     console.warn('getIncomingStockMap warning:', err.message);
+    return new Map();
+  }
+}
+
+/**
+ * Lấy lần nhập COMPLETED gần nhất của từng sản phẩm (phục vụ quy tắc đệm 10% mùa mưa)
+ */
+async function getLastImportQtyMap(prismaInstance = prisma) {
+  try {
+    const details = await prismaInstance.importDetail.findMany({
+      where: {
+        import_receipt: { status: 'COMPLETED' },
+      },
+      select: {
+        product_id: true,
+        accepted_quantity: true,
+        expected_quantity: true,
+        quantity: true,
+        import_receipt: { select: { import_date: true, receipt_code: true } },
+      },
+      orderBy: { import_receipt: { import_date: 'desc' } },
+    });
+
+    const map = new Map();
+    for (const d of details) {
+      if (map.has(d.product_id)) continue;
+      const qty = Number(d.accepted_quantity ?? d.expected_quantity ?? d.quantity ?? 0);
+      if (qty <= 0) continue;
+      map.set(d.product_id, {
+        qty,
+        date: d.import_receipt?.import_date || null,
+        receipt_code: d.import_receipt?.receipt_code || '',
+      });
+    }
+    return map;
+  } catch (err) {
+    console.warn('getLastImportQtyMap warning:', err.message);
     return new Map();
   }
 }
@@ -489,10 +523,13 @@ function evaluateAutonomousDecision({
   trendFactor = 1.0,
   suggestedQty = 0,
   isBelowROP = false,
+  scenarioKey = 'NORMAL',
+  lastImportQty = 0,
 }) {
   const effectiveStock = currentStock + incomingStock;
+  const supScore = Number(bestSup?.total_score || 0);
 
-  // Mức 1: AI Tự động HOÃN MUA (Hold Order) khi có hàng đang về đủ, hết kệ, hoặc bán quá chậm
+  // Mức 1: AI Tự động HOÃN MUA (Hold Order) khi có hàng đang về đủ hoặc hết kệ
   if (incomingStock > 0 && effectiveStock > dynamicROP) {
     return {
       decision_mode: 'HOLD_ORDER',
@@ -510,6 +547,30 @@ function evaluateAutonomousDecision({
       quantity_stance: 'BUY_NONE',
       quantity_stance_label: 'Tạm hoãn (Kệ đầy)',
       decision_reason: 'Khu vực kệ lưu trữ đã đạt sức chứa tối đa (trống 0 chỗ) — AI hoãn nhập, yêu cầu giải phóng tồn kho trước.',
+    };
+  }
+
+  // Mức 2A: Quy tắc Mùa mưa — Đồ khô dự trữ tồn <= 20% lần nhập gần nhất -> Tự động nhập 10% lần nhập gần nhất
+  const rainyBufferQty = lastImportQty > 0 ? Math.max(1, Math.round(lastImportQty * 0.10)) : 0;
+  const canFitRainyBuffer = shelfFreeCapacity === null || shelfFreeCapacity >= rainyBufferQty;
+  if (
+    scenarioKey === 'RAINY_SEASON' &&
+    seasonal.role === 'DRY_STOCKPILE' &&
+    incomingStock === 0 &&
+    lastImportQty > 0 &&
+    currentStock <= lastImportQty * 0.20 &&
+    supScore >= 82 &&
+    rainyBufferQty > 0 &&
+    canFitRainyBuffer
+  ) {
+    return {
+      decision_mode: 'AUTO_ORDER',
+      auto_rule: 'RAINY_10PCT_BUFFER',
+      recommended_auto_qty: rainyBufferQty,
+      decision_label: 'AI Tự nhập đệm 10% (Mùa mưa)',
+      quantity_stance: 'BUY_MORE',
+      quantity_stance_label: `Tự động nhập 10% (${rainyBufferQty} đv)`,
+      decision_reason: `Vào Mùa mưa & tồn kho (${currentStock}) <= 20% lần nhập gần nhất (${lastImportQty}): AI tự động tạo phiếu nhập ${rainyBufferQty} đv (= 10% × ${lastImportQty}) từ ${bestSup?.supplier_name || 'NCC #1'} để giữ hàng dự trữ; chủ kho kiểm tra và có thể nhập thêm thủ công.`,
     };
   }
 
@@ -534,8 +595,7 @@ function evaluateAutonomousDecision({
     quantity_stance_label = 'Mua nhiều / Tăng dự trữ';
   }
 
-  // Mức 2: AI TỰ ĐỘNG ĐẶT HÀNG (Autonomous Execution) khi nguy cấp + NCC đạt độ tin cậy cao
-  const supScore = Number(bestSup?.total_score || 0);
+  // Mức 2B: AI TỰ ĐỘNG ĐẶT HÀNG (Autonomous Execution) khi nguy cấp + NCC đạt độ tin cậy cao
   const canFitShelf = shelfFreeCapacity === null || shelfFreeCapacity >= Math.min(suggestedQty, 10);
   if (
     incomingStock === 0 &&
@@ -547,6 +607,7 @@ function evaluateAutonomousDecision({
   ) {
     return {
       decision_mode: 'AUTO_ORDER',
+      auto_rule: 'CRITICAL_STOCKOUT',
       decision_label: 'AI Tự động lập phiếu nhập',
       quantity_stance,
       quantity_stance_label,
@@ -562,8 +623,99 @@ function evaluateAutonomousDecision({
     quantity_stance_label,
     decision_reason:
       seasonal.role === 'HUMIDITY_SENSITIVE'
-        ? `Hàng nhạy độ ẩm/date ngắn: AI khuyên mua ít (chu kỳ 5 ngày = +${suggestedQty}) qua ${bestSup?.supplier_name || 'NCC'} để tránh tồn quá hạn.`
+        ? `Hàng nhạy độ ẩm/HSD ngắn: AI khuyên mua ít (chu kỳ 5 ngày = +${suggestedQty}) qua ${bestSup?.supplier_name || 'NCC'} để tránh tồn quá hạn.`
         : `Tồn kho dưới ngưỡng an toàn (DTS ${daysToStockout}d): AI đề xuất nhập +${suggestedQty} từ ${bestSup?.supplier_name || 'NCC'} (${supScore}/100).`,
+  };
+}
+
+/**
+ * Quy tắc Giảm giá Cận hạn phân tầng theo Tổng vòng đời HSD:
+ *  - Tổng HSD >= 10 tháng (>= 300 ngày): còn 31-90d (3 tháng) -> tự đề xuất giảm 5%; sát hạn hơn -> 15% / 30% / 40%
+ *  - Tổng HSD < 10 tháng (< 300 ngày): nhóm nhạy cảm -> Chủ kho chủ động quyết định % giảm
+ */
+function computeExpiryDiscountRule({ days_until_expiry, total_shelf_life_days = 365 }) {
+  const d = Number(days_until_expiry);
+  const shelfLife = Number(total_shelf_life_days || 0);
+  const isLongShelfLife = shelfLife >= 300;
+  const shelfLifeMonths = Number((shelfLife / 30).toFixed(1));
+
+  if (d <= 0) {
+    return {
+      action_type: 'DISPOSE',
+      discount_pct: 0,
+      urgency: 'CRITICAL',
+      is_long_shelf_life: isLongShelfLife,
+      shelf_life_months: shelfLifeMonths,
+      owner_decide_discount: false,
+      policy_label: 'Đã quá hạn — Cần tiêu hủy',
+    };
+  }
+
+  if (!isLongShelfLife) {
+    return {
+      action_type: 'OWNER_DECIDE',
+      discount_pct: 0,
+      urgency: d <= 15 ? 'HIGH' : 'MEDIUM',
+      is_long_shelf_life: false,
+      shelf_life_months: shelfLifeMonths,
+      owner_decide_discount: true,
+      policy_label: `HSD ngắn (${shelfLifeMonths} tháng < 10 tháng) — Chủ kho chủ động % giảm`,
+    };
+  }
+
+  if (d <= 7) {
+    return {
+      action_type: 'EMERGENCY_SELL',
+      discount_pct: 40,
+      urgency: 'CRITICAL',
+      is_long_shelf_life: true,
+      shelf_life_months: shelfLifeMonths,
+      owner_decide_discount: false,
+      policy_label: 'HSD ≥ 10 tháng (còn <= 7 ngày) — Xả khẩn -40%',
+    };
+  }
+  if (d <= 15) {
+    return {
+      action_type: 'RETURN_OR_DISCOUNT',
+      discount_pct: 30,
+      urgency: 'HIGH',
+      is_long_shelf_life: true,
+      shelf_life_months: shelfLifeMonths,
+      owner_decide_discount: false,
+      policy_label: 'HSD ≥ 10 tháng (còn <= 15 ngày) — Trả NCC / Giảm 30%',
+    };
+  }
+  if (d <= 30) {
+    return {
+      action_type: 'PROMOTIONAL_DISCOUNT',
+      discount_pct: 15,
+      urgency: 'HIGH',
+      is_long_shelf_life: true,
+      shelf_life_months: shelfLifeMonths,
+      owner_decide_discount: false,
+      policy_label: 'HSD ≥ 10 tháng (còn <= 30 ngày) — Đề xuất giảm 15%',
+    };
+  }
+  if (d <= 90) {
+    return {
+      action_type: 'EARLY_DISCOUNT_5',
+      discount_pct: 5,
+      urgency: 'MEDIUM',
+      is_long_shelf_life: true,
+      shelf_life_months: shelfLifeMonths,
+      owner_decide_discount: false,
+      policy_label: 'HSD ≥ 10 tháng (còn ~3 tháng) — AI đề xuất giảm nhẹ 5%',
+    };
+  }
+
+  return {
+    action_type: 'SAFE',
+    discount_pct: 0,
+    urgency: 'LOW',
+    is_long_shelf_life: true,
+    shelf_life_months: shelfLifeMonths,
+    owner_decide_discount: false,
+    policy_label: 'An toàn (> 90 ngày)',
   };
 }
 
@@ -644,11 +796,12 @@ async function calculateDynamicInventoryRisk({
     });
   }
 
-  const [velocityMap, qualityMap, incomingMap, zoneCapMap, learnedPrefs, supplierPrices, defaultSupplier] =
+  const [velocityMap, qualityMap, incomingMap, lastImportMap, zoneCapMap, learnedPrefs, supplierPrices, defaultSupplier] =
     await Promise.all([
       getProductWeightedVelocityMap(prismaInstance),
       getSupplierQualityMap(prismaInstance),
       getIncomingStockMap(prismaInstance),
+      getLastImportQtyMap(prismaInstance),
       getZoneShelfCapacityMap(prismaInstance),
       learnWarehousePreferences(prismaInstance),
       prismaInstance.supplierProductPrice.findMany({
@@ -667,6 +820,7 @@ async function calculateDynamicInventoryRisk({
 
     const incomingInfo = incomingMap.get(productId) || { qty: 0, receipts: [] };
     const incomingStock = incomingInfo.qty;
+    const lastImportInfo = lastImportMap.get(productId) || { qty: 0, date: null, receipt_code: '' };
     const zoneCap = zoneCapMap.get(row.category || 'Chung');
     const shelfFreeCapacity = zoneCap ? zoneCap.free : null;
 
@@ -730,7 +884,7 @@ async function calculateDynamicInventoryRisk({
       dynamicROP - (currentStock + incomingStock) + Math.ceil(dailyDemandAdj * targetDaysCover)
     );
     const biasedQty = Math.round(rawNeeded * (learnedPrefs?.order_qty_bias || 1.0));
-    const suggestedQty = shelfFreeCapacity !== null && shelfFreeCapacity > 0
+    const baseSuggestedQty = shelfFreeCapacity !== null && shelfFreeCapacity > 0
       ? Math.min(biasedQty, Math.max(0, shelfFreeCapacity))
       : biasedQty;
 
@@ -744,9 +898,12 @@ async function calculateDynamicInventoryRisk({
       shelfFreeCapacity,
       dailyDemandAdj,
       trendFactor: velStats?.trendFactor || 1.0,
-      suggestedQty,
+      suggestedQty: baseSuggestedQty,
       isBelowROP,
+      scenarioKey: scenarioCfg.key,
+      lastImportQty: lastImportInfo.qty,
     });
+    const suggestedQty = autoEval.recommended_auto_qty || baseSuggestedQty;
 
     return {
       product_id: productId,
@@ -757,6 +914,8 @@ async function calculateDynamicInventoryRisk({
       current_stock: currentStock,
       incoming_stock: incomingStock,
       incoming_receipts: incomingInfo.receipts,
+      last_import_qty: lastImportInfo.qty,
+      last_import_receipt: lastImportInfo.receipt_code,
       shelf_free_capacity: shelfFreeCapacity,
       min_stock: minStock,
       base_velocity: baseVelocity,
@@ -782,6 +941,7 @@ async function calculateDynamicInventoryRisk({
       is_below_rop: isBelowROP,
       risk_level: riskLevel,
       decision_mode: autoEval.decision_mode,
+      auto_rule: autoEval.auto_rule || null,
       decision_label: autoEval.decision_label,
       quantity_stance: autoEval.quantity_stance,
       quantity_stance_label: autoEval.quantity_stance_label,
@@ -809,7 +969,7 @@ async function calculateDynamicInventoryRisk({
             ? `WMA(30d) = (0.5×${velStats.avg7} + 0.3×${velStats.avg8_15} + 0.2×${velStats.avg16_30}) × Trend(${velStats.trendFactor}) = ${baseVelocity}/ngày`
             : `Chưa có lịch sử xuất 30d ➔ Tốc độ ước lượng = ${baseVelocity}/ngày`,
           `D_adj = ${baseVelocity} × K_mùa_vụ(${effectiveDemandFactor.toFixed(2)}) [${seasonal.badge}] = ${dailyDemandAdj}/ngày`,
-          `Tồn đang về (IN_TRANSIT) = ${incomingStock} | Chỗ trống kệ = ${shelfFreeCapacity ?? 'Không giới hạn'}`,
+          `Tồn đang về (IN_TRANSIT) = ${incomingStock} | Chỗ trống kệ = ${shelfFreeCapacity ?? 'Không giới hạn'}${lastImportInfo.qty > 0 ? ` | Lần nhập gần nhất = ${lastImportInfo.qty}` : ''}`,
           `NCC #1 (Trọng số đã học): ${bestSup.supplier_name} (${bestSup.total_score}/100 - ${bestSup.reason_tag})`,
           `ROP_động = ⌈(${dailyDemandAdj} × ${bestSup.effective_lead_time}) + ${dynamicSafetyStock}⌉ = ${dynamicROP} ➔ Quyết định: ${autoEval.decision_label}`,
         ],
@@ -1226,12 +1386,14 @@ module.exports = {
   computePreferencesFromLogs,
   learnWarehousePreferences,
   getIncomingStockMap,
+  getLastImportQtyMap,
   getZoneShelfCapacityMap,
   getProductWeightedVelocityMap,
   getSupplierQualityMap,
   rankSuppliersForProduct,
   evaluateAutonomousDecision,
   computeExpiryRiskIndex,
+  computeExpiryDiscountRule,
   calculateDynamicInventoryRisk,
   executeAutonomousReplenishments,
   generateRunoutForecast,

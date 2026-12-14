@@ -106,7 +106,6 @@ export default function ProductsPage() {
   // Auto-generate product code logic like TTCS
   const getCategoryPrefix = (categoryName) => {
     const categoryPrefixes = {
-      'Thực phẩm tươi sống': 'TS',
       'Thực phẩm khô và Nhu yếu phẩm': 'TK',
       'Đồ uống và bánh kẹo': 'BK',
       'Hóa mỹ phẩm': 'MP'
@@ -570,18 +569,6 @@ export default function ProductsPage() {
           ) : (() => {
             const predefinedZones = [
               {
-                name: "Thực phẩm tươi sống",
-                color: "emerald",
-                icon: (props) => (
-                  <svg {...props} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 3c-1.2 0-2.4.3-3.5 1-2 1.2-3.5 3.3-3.5 5.7c0 4.3 4.2 7.7 7 8.3c2.8-.6 7-4 7-8.3c0-2.4-1.5-4.5-3.5-5.7C14.4 3.3 13.2 3 12 3z" />
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v3" />
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M9.5 5c0 1 1 2 2.5 2s2.5-1 2.5-2" />
-                  </svg>
-                ),
-                desc: "Khu vực bảo quản thịt, cá, rau củ quả tươi sống hàng ngày."
-              },
-              {
                 name: "Thực phẩm khô và Nhu yếu phẩm",
                 color: "amber",
                 icon: (props) => (
@@ -796,7 +783,6 @@ export default function ProductsPage() {
                     <select {...register('category', { onChange: handleCategoryChange })}
                       className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 py-2 px-3 text-sm text-slate-800 dark:text-slate-200 focus:border-indigo-500 focus:outline-none">
                       <option value="">Chọn danh mục</option>
-                      <option value="Thực phẩm tươi sống">Thực phẩm tươi sống</option>
                       <option value="Thực phẩm khô và Nhu yếu phẩm">Thực phẩm khô và Nhu yếu phẩm</option>
                       <option value="Đồ uống và bánh kẹo">Đồ uống và bánh kẹo</option>
                       <option value="Hóa mỹ phẩm">Hóa mỹ phẩm</option>

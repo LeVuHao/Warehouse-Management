@@ -381,6 +381,12 @@ export default function ReplenishmentPage() {
                           <span className="inline-flex items-center gap-1 rounded-md bg-cyan-50 px-2 py-1 font-medium text-cyan-700">
                             🚚 Đang về: <strong>+{s.incoming_stock || 0}</strong> {s.unit || 'sp'}
                           </span>
+                          {s.last_import_qty > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-1 font-medium text-amber-800">
+                              📥 Nhập lần trước: <strong>{s.last_import_qty}</strong> {s.unit || 'sp'}
+                              {s.auto_rule === 'RAINY_10PCT_BUFFER' && ' (Đệm 10%)'}
+                            </span>
+                          )}
                           {s.shelf_free_capacity !== null && s.shelf_free_capacity !== undefined && (
                             <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-1 font-medium text-slate-700">
                               🗄️ Kệ trống: <strong>{s.shelf_free_capacity}</strong>

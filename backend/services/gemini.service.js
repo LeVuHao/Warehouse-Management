@@ -28,6 +28,7 @@ async function getReplenishmentSuggestions(enrichedProducts, learnedProfile = {}
         category: p.category,
         current_stock: p.current_stock,
         incoming_stock: p.incoming_stock || 0,
+        last_import_qty: p.last_import_qty || 0,
         shelf_free_capacity: p.shelf_free_capacity ?? null,
         min_stock: p.min_stock,
         suggested_qty: p.suggested_qty,
@@ -88,6 +89,8 @@ ${JSON.stringify(
       estimated_runout_days: p.runout_days,
       seasonal_role: p.seasonal_badge,
       decision_mode: p.decision_mode,
+      auto_rule: p.auto_rule || null,
+      last_import_qty: p.last_import_qty || 0,
       quantity_stance: p.quantity_stance_label,
       suggested_qty_by_algo: p.suggested_qty,
       competing_suppliers: (p.recommended_suppliers || []).slice(0, 2).map((s) => ({
@@ -144,6 +147,7 @@ Trả về ĐÚNG JSON array (không thêm text ngoài JSON):
         category: p.category,
         current_stock: p.current_stock,
         incoming_stock: p.incoming_stock || 0,
+        last_import_qty: p.last_import_qty || 0,
         shelf_free_capacity: p.shelf_free_capacity ?? null,
         min_stock: p.min_stock,
         suggested_qty: finalQty,
@@ -177,37 +181,35 @@ Trả về ĐÚNG JSON array (không thêm text ngoài JSON):
   }
 }
 
+const { computeExpiryDiscountRule } = require('./inventoryForecastService');
+
 /**
  * Tư vấn xử lý lô cận hạn / quá hạn trong kho (FEFO Liquidation / Return to Supplier / Dispose)
+ * Phân tách rõ theo Tổng vòng đời HSD:
+ *  - HSD >= 10 tháng (>= 300d): còn 31-90d (3 tháng) -> giảm 5%; 16-30d -> 15%; 8-15d -> 30%; 1-7d -> 40%
+ *  - HSD < 10 tháng (< 300d): nhóm nhạy cảm -> Chủ kho chủ động quyết định % giảm
  */
 async function getExpiryLiquidationAdvice(enrichedLots) {
   const computeFallbackAdvice = () =>
     enrichedLots.map((lot) => {
-      let action_type, discount_pct, reason, urgency;
+      let reason;
       const d = lot.days_until_expiry;
       const qty = lot.available_qty;
       const lossRisk = (lot.potential_loss || 0).toLocaleString('vi-VN');
+      const rule = computeExpiryDiscountRule({
+        days_until_expiry: d,
+        total_shelf_life_days: lot.total_shelf_life_days || 365,
+      });
 
-      if (d <= 0) {
-        action_type = 'DISPOSE';
-        discount_pct = 0;
-        urgency = 'CRITICAL';
+      if (rule.action_type === 'DISPOSE') {
         reason = `Lô ${lot.batch_code} đã quá hạn sử dụng. Tự động khóa xuất kho và lập phiếu tiêu hủy ${qty} ${lot.unit}.`;
-      } else if (d <= 7) {
-        action_type = 'EMERGENCY_SELL';
-        discount_pct = 40;
-        urgency = 'CRITICAL';
-        reason = `Còn ${d} ngày đến hạn — cần ${lot.days_needed_to_sell} ngày để xuất hết theo tốc độ ${lot.daily_velocity}/ngày. Xuất thanh lý gấp (-40%) hoặc trả NCC để thu hồi ${lossRisk} đ.`;
-      } else if (d <= 15) {
-        action_type = 'RETURN_OR_DISCOUNT';
-        discount_pct = 30;
-        urgency = 'HIGH';
-        reason = `Lô ${lot.batch_code} còn ${d} ngày (< ${lot.days_needed_to_sell} ngày cần xuất hết). Ưu tiên lập phiếu trả NCC hoặc xuất giải phóng kho (-30%).`;
+      } else if (rule.owner_decide_discount) {
+        reason = `Lô ${lot.batch_code} có tổng HSD ${rule.shelf_life_months} tháng (< 10 tháng), còn ${d} ngày. Nhóm nhạy cảm: để chủ kho chủ động quyết định % giảm giá hoặc xuất trả NCC.`;
+      } else if (rule.action_type === 'EARLY_DISCOUNT_5') {
+        const savedPerUnit = Math.round(Number(lot.unit_price || 0) * 0.05).toLocaleString('vi-VN');
+        reason = `Lô ${lot.batch_code} (HSD ≥ 10 tháng) còn ${d} ngày (~3 tháng cuối). AI tự đề xuất giảm nhẹ 5% (-${savedPerUnit} đ/${lot.unit}) để đẩy xuất FEFO sớm; chủ kho có thể chỉnh tay thêm.`;
       } else {
-        action_type = 'PROMOTIONAL_DISCOUNT';
-        discount_pct = 15;
-        urgency = 'MEDIUM';
-        reason = `Lô ${lot.batch_code} còn ${d} ngày với ${qty} ${lot.unit}. Đẩy xuất ưu tiên FEFO sớm (-15%) để giải phóng sức chứa kệ.`;
+        reason = `Lô ${lot.batch_code} (HSD ≥ 10 tháng) còn ${d} ngày — cần ${lot.days_needed_to_sell} ngày để xuất hết. Đề xuất giảm ${rule.discount_pct}% hoặc trả NCC để thu hồi ${lossRisk} đ.`;
       }
 
       return {
@@ -220,6 +222,11 @@ async function getExpiryLiquidationAdvice(enrichedLots) {
         supplier_name: lot.supplier_name || null,
         unit_price: lot.unit_price || 0,
         days_until_expiry: d,
+        total_shelf_life_days: lot.total_shelf_life_days || 365,
+        shelf_life_months: rule.shelf_life_months,
+        is_long_shelf_life: rule.is_long_shelf_life,
+        owner_decide_discount: rule.owner_decide_discount,
+        policy_label: rule.policy_label,
         available_qty: qty,
         unit: lot.unit,
         daily_velocity: lot.daily_velocity,
@@ -229,11 +236,11 @@ async function getExpiryLiquidationAdvice(enrichedLots) {
         seasonal_role: lot.seasonal_role || 'STANDARD',
         seasonal_badge: lot.seasonal_badge || 'Ổn định',
         xai_formula: lot.xai_formula || '',
-        urgency,
-        action_type,
-        discount_pct,
+        urgency: rule.urgency,
+        action_type: rule.action_type,
+        discount_pct: rule.discount_pct,
         potential_loss: lot.potential_loss,
-        estimated_recovery: Math.round((lot.potential_loss || 0) * (1 - discount_pct / 100)),
+        estimated_recovery: Math.round((lot.potential_loss || 0) * (1 - rule.discount_pct / 100)),
         ai_engine: 'rule-based-fallback',
         reason,
       };
@@ -245,20 +252,33 @@ async function getExpiryLiquidationAdvice(enrichedLots) {
 
   const prompt = `
 Bạn là Chuyên gia Quản trị Tồn kho FEFO & Xử lý Hàng cận hạn.
-Dưới đây là các lô hàng có chỉ số rủi ro hết hạn cao tại kho (chỉ tư vấn nghiệp vụ kho: Trả NCC, Xuất giải phóng kho FEFO, hoặc Tiêu hủy — KHÔNG tư vấn bán lẻ):
+Quy tắc chính sách của kho:
+- Chỉ tư vấn nghiệp vụ kho (Trả NCC, Xuất giải phóng kho FEFO, hoặc Tiêu hủy — KHÔNG tư vấn bán lẻ).
+- Hàng có tổng HSD >= 10 tháng (>= 300 ngày): khi còn 31-90 ngày (3 tháng cuối) ưu tiên giảm nhẹ 5% để xuất sớm; còn <= 30d tăng lên 15% / 30% / 40%.
+- Hàng có tổng HSD < 10 tháng (< 300 ngày): đặt action_type = "OWNER_DECIDE", discount_pct = 0 để chủ kho chủ động quyết định mức giảm phù hợp.
 
 ${JSON.stringify(
-    enrichedLots.map((l) => ({
-      lot_id: l.lot_id,
-      product_name: l.product_name,
-      batch_code: l.batch_code,
-      days_until_expiry: l.days_until_expiry,
-      available_qty: l.available_qty,
-      daily_velocity: l.daily_velocity,
-      days_needed_to_sell: l.days_needed_to_sell,
-      seasonal_badge: l.seasonal_badge,
-      supplier_name: l.supplier_name,
-    })),
+    enrichedLots.map((l) => {
+      const rule = computeExpiryDiscountRule({
+        days_until_expiry: l.days_until_expiry,
+        total_shelf_life_days: l.total_shelf_life_days || 365,
+      });
+      return {
+        lot_id: l.lot_id,
+        product_name: l.product_name,
+        batch_code: l.batch_code,
+        unit_price: l.unit_price,
+        days_until_expiry: l.days_until_expiry,
+        total_shelf_life_days: l.total_shelf_life_days || 365,
+        shelf_life_months: rule.shelf_life_months,
+        is_long_shelf_life: rule.is_long_shelf_life,
+        suggested_policy_discount_pct: rule.discount_pct,
+        available_qty: l.available_qty,
+        daily_velocity: l.daily_velocity,
+        days_needed_to_sell: l.days_needed_to_sell,
+        supplier_name: l.supplier_name,
+      };
+    }),
     null,
     2
   )}
@@ -268,7 +288,7 @@ Trả về ĐÚNG JSON array:
   {
     "lot_id": <số>,
     "urgency": "CRITICAL|HIGH|MEDIUM",
-    "action_type": "EMERGENCY_SELL|RETURN_OR_DISCOUNT|PROMOTIONAL_DISCOUNT|DISPOSE",
+    "action_type": "EARLY_DISCOUNT_5|OWNER_DECIDE|EMERGENCY_SELL|RETURN_OR_DISCOUNT|PROMOTIONAL_DISCOUNT|DISPOSE",
     "discount_pct": <0-50>,
     "reason": "<phân tích nghiệp vụ kho ngắn gọn 1-2 câu>"
   }
@@ -284,11 +304,23 @@ Trả về ĐÚNG JSON array:
     const aiList = JSON.parse(jsonMatch[0]);
     return enrichedLots.map((lot) => {
       const ai = aiList.find((x) => Number(x.lot_id) === Number(lot.lot_id));
-      const disc = ai?.discount_pct !== undefined ? Number(ai.discount_pct) : lot.days_until_expiry <= 7 ? 40 : 25;
+      const rule = computeExpiryDiscountRule({
+        days_until_expiry: lot.days_until_expiry,
+        total_shelf_life_days: lot.total_shelf_life_days || 365,
+      });
+      const disc = rule.owner_decide_discount
+        ? 0
+        : ai?.discount_pct !== undefined
+        ? Number(ai.discount_pct)
+        : rule.discount_pct;
       return {
         ...lot,
-        urgency: ai?.urgency || lot.risk_level,
-        action_type: ai?.action_type || (lot.days_until_expiry <= 0 ? 'DISPOSE' : 'RETURN_OR_DISCOUNT'),
+        shelf_life_months: rule.shelf_life_months,
+        is_long_shelf_life: rule.is_long_shelf_life,
+        owner_decide_discount: rule.owner_decide_discount,
+        policy_label: rule.policy_label,
+        urgency: ai?.urgency || rule.urgency,
+        action_type: rule.owner_decide_discount ? 'OWNER_DECIDE' : (ai?.action_type || rule.action_type),
         discount_pct: disc,
         estimated_recovery: Math.round((lot.potential_loss || 0) * (1 - disc / 100)),
         ai_engine: 'gemini-2.0-flash',
