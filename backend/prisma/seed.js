@@ -89,7 +89,7 @@ async function main() {
     // --- Group 1: Thực phẩm khô và Nhu yếu phẩm (8 SP - tích trữ mùa mưa, HSD 12-24 tháng) ---
     { code: "TK001", name: "Gạo thơm ST25 Neptune hạt ngọc", unit: "Túi 5kg", price: 185000, cat: "Thực phẩm khô và Nhu yếu phẩm", min_stock: 15, warn_days: 90, sup_idx: [4, 2, 6] },
     { code: "TK002", name: "Mì Hảo Hảo tôm chua cay chuẩn vị", unit: "Thùng 30 gói", price: 125000, cat: "Thực phẩm khô và Nhu yếu phẩm", min_stock: 20, warn_days: 90, sup_idx: [5, 2, 6] },
-    { code: "TK003", name: "Nước mắm Nam Ngư Đệ Nhị thượng hạng", unit: "Chai 900ml", price: 34000, cat: "Thực phẩm khô và Nhu yếu phẩm", min_stock: 15, warn_days: 90, sup_idx: [2, 0] },
+    { code: "TK003", name: "Nước mắm Nam Ngư Đệ Nhị thượng hạng", unit: "Chai 900ml", price: 34000, cat: "Thực phẩm khô và Nhu yếu phẩm", min_stock: 15, warn_days: 90, sup_idx: [5, 2, 6] },
     { code: "TK004", name: "Dầu ăn Simply 100% đậu nành", unit: "Chai 1 lít", price: 58000, cat: "Thực phẩm khô và Nhu yếu phẩm", min_stock: 15, warn_days: 90, sup_idx: [6, 2] },
     { code: "TK005", name: "Đường tinh luyện trắng Biên Hòa", unit: "Gói 1kg", price: 26000, cat: "Thực phẩm khô và Nhu yếu phẩm", min_stock: 15, warn_days: 90, sup_idx: [4, 2] },
     { code: "TK006", name: "Hạt nêm Knorr hương vị thịt thăn", unit: "Gói 900g", price: 78000, cat: "Thực phẩm khô và Nhu yếu phẩm", min_stock: 12, warn_days: 90, sup_idx: [3, 2] },

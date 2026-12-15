@@ -422,12 +422,16 @@ PHẠM VI NGHIÊM NGẶT: Chỉ tư vấn nghiệp vụ Quản lý Kho (nhập b
 Yêu cầu trả lời ngắn gọn, súc tích bằng tiếng Việt (Markdown), chỉ dẫn chứng số liệu thật từ context trên.
 `;
 
-      const chat = model.startChat({
-        history: (history || []).slice(-6).map((h) => ({
+      const sanitizedHistory = (history || [])
+        .slice(-6)
+        .map((h) => ({
           role: h.sender === 'user' ? 'user' : 'model',
-          parts: [{ text: h.text }],
-        })),
-      });
+          parts: [{ text: String(h.text || '') }],
+        }));
+      while (sanitizedHistory.length > 0 && sanitizedHistory[0].role !== 'user') {
+        sanitizedHistory.shift();
+      }
+      const chat = model.startChat({ history: sanitizedHistory });
 
       const fullPrompt = `${systemPrompt}\n\nNgười dùng (${user.full_name || 'Thủ kho'}): ${cleanMsg}`;
       const result = await chat.sendMessage(fullPrompt);
