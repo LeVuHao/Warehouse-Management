@@ -122,9 +122,14 @@ function getWeekendMultiplier(targetDate = new Date()) {
   return 1.0;
 }
 
+function sigmoid(z) {
+  const safeZ = clamp(Number(z || 0), -20, 20);
+  return 1 / (1 + Math.exp(-safeZ));
+}
+
 /**
- * Học Hồ sơ Ưu tiên của Kho từ lịch sử ai_feedback_logs (Personalization + Real Learning)
- * Tự điều chỉnh trọng số Giá vs Tốc độ NCC & xu hướng điều chỉnh số lượng nhập của thủ kho.
+ * Học Hồ sơ Ưu tiên của Kho bằng Online Pairwise Logistic Regression + L2 Regularization
+ * Tối ưu trọng số Giá vs Tốc độ trên các cặp phản hồi thủ kho (chống overfit trên tập mẫu nhỏ).
  */
 function computePreferencesFromLogs(logs = []) {
   const total = logs.length;
@@ -137,12 +142,17 @@ function computePreferencesFromLogs(logs = []) {
       learned_urgent_weights: { ...BASE_WEIGHTS.urgent },
       preferred_strategy: 'Cân bằng tiêu chuẩn (chưa có dữ liệu hiệu chỉnh)',
       learned_summary: 'Hệ thống đang dùng bộ trọng số chuẩn; sẵn sàng tự học ngay khi thủ kho phản hồi hoặc chỉnh sửa đề xuất.',
+      learning_algorithm: 'Online Pairwise Logistic Regression + L2 Regularization',
+      l2_lambda: 0.05,
+      learning_rate: 0.08,
+      training_loss_bce: null,
     };
   }
 
   let speedSignals = 0;
   let priceSignals = 0;
   const qtyRatios = [];
+  const pairwiseSamples = [];
 
   for (const log of logs) {
     const action = String(log.user_action || '').toUpperCase();
@@ -150,10 +160,22 @@ function computePreferencesFromLogs(logs = []) {
     const dist = log.supplier?.distance_km !== undefined ? Number(log.supplier.distance_km) : null;
 
     if (action === 'MODIFIED' || action === 'ACCEPTED') {
-      if (note.includes('nhanh') || note.includes('nội thành') || note.includes('rank #2') || (dist !== null && dist <= 12)) {
-        speedSignals += action === 'MODIFIED' ? 1.5 : 0.6;
-      } else if (note.includes('rẻ') || note.includes('giá')) {
-        priceSignals += action === 'MODIFIED' ? 1.5 : 0.6;
+      const weightSignal = action === 'MODIFIED' ? 1.5 : 0.6;
+      const isFastSignal =
+        note.includes('nhanh') ||
+        note.includes('nội thành') ||
+        note.includes('rank #2') ||
+        (dist !== null && dist <= 12);
+      const isCheapSignal = note.includes('rẻ') || note.includes('giá');
+
+      if (isFastSignal) {
+        speedSignals += weightSignal;
+        pairwiseSamples.push({ dxSpeed: 0.35, dxPrice: -0.35, y: 1, wSample: weightSignal });
+      } else if (isCheapSignal) {
+        priceSignals += weightSignal;
+        pairwiseSamples.push({ dxSpeed: -0.35, dxPrice: 0.35, y: 1, wSample: weightSignal });
+      } else {
+        pairwiseSamples.push({ dxSpeed: 0.02, dxPrice: -0.02, y: 0.5, wSample: 0.5 });
       }
 
       const rec = Number(log.recommended_value);
@@ -164,7 +186,32 @@ function computePreferencesFromLogs(logs = []) {
     }
   }
 
-  const netSpeedBias = clamp(Number(((speedSignals - priceSignals) * 0.02).toFixed(3)), -0.10, 0.12);
+  // Chạy Online Gradient Ascent tối ưu log-likelihood có chuẩn hóa L2 quanh trọng số nền BASE_WEIGHTS
+  const lr = 0.08;
+  const l2Lambda = 0.05;
+  let thetaShift = 0; // tham số dịch tuyến tính trên không gian logistic giữa tốc độ & giá
+  const epochs = 12;
+
+  for (let ep = 0; ep < epochs; ep++) {
+    for (const smp of pairwiseSamples) {
+      const margin = thetaShift * (smp.dxSpeed - smp.dxPrice);
+      const pred = sigmoid(margin);
+      const grad = smp.wSample * (smp.y - pred) * (smp.dxSpeed - smp.dxPrice) - l2Lambda * thetaShift;
+      thetaShift += lr * grad;
+    }
+  }
+
+  let bceSum = 0;
+  for (const smp of pairwiseSamples) {
+    const prob = clamp(sigmoid(thetaShift * (smp.dxSpeed - smp.dxPrice)), 1e-4, 1 - 1e-4);
+    bceSum += -(smp.y * Math.log(prob) + (1 - smp.y) * Math.log(1 - prob));
+  }
+  const trainingLossBce = pairwiseSamples.length > 0 ? Number((bceSum / pairwiseSamples.length).toFixed(4)) : null;
+
+  const heuristicBias = (speedSignals - priceSignals) * 0.02;
+  const mlDelta = Number((Math.tanh(thetaShift * 0.5) * 0.11).toFixed(3));
+  const netSpeedBias = clamp(Number((0.5 * heuristicBias + 0.5 * mlDelta).toFixed(3)), -0.10, 0.12);
+
   const adaptWeights = (base) => {
     const nextSpeed = clamp(Number((base.speed + netSpeedBias).toFixed(3)), 0.15, 0.52);
     const nextPrice = clamp(Number((base.price - netSpeedBias).toFixed(3)), 0.15, 0.55);
@@ -188,7 +235,7 @@ function computePreferencesFromLogs(logs = []) {
   if (netSpeedBias >= 0.03) strategy = 'Ưu tiên NCC giao nhanh nội thành';
   else if (netSpeedBias <= -0.03) strategy = 'Ưu tiên tối ưu Giá hợp đồng';
 
-  const summary = `Học từ ${total} phản hồi kho: ${strategy} (trọng số tốc độ ngày thường ${(learnedNormal.speed * 100).toFixed(0)}% vs giá ${(learnedNormal.price * 100).toFixed(0)}%); hệ số điều chỉnh lượng đặt = ${avgQtyBias}x.`;
+  const summary = `Học L2 từ ${total} phản hồi kho: ${strategy} (trọng số tốc độ ${(learnedNormal.speed * 100).toFixed(0)}% vs giá ${(learnedNormal.price * 100).toFixed(0)}%); hệ số lượng đặt = ${avgQtyBias}x.`;
 
   return {
     sample_count: total,
@@ -198,6 +245,10 @@ function computePreferencesFromLogs(logs = []) {
     learned_urgent_weights: learnedUrgent,
     preferred_strategy: strategy,
     learned_summary: summary,
+    learning_algorithm: 'Online Pairwise Logistic Regression + L2 Regularization',
+    l2_lambda: l2Lambda,
+    learning_rate: lr,
+    training_loss_bce: trainingLossBce,
   };
 }
 
@@ -1193,7 +1244,50 @@ async function generateRunoutForecast({
 }
 
 /**
- * Đánh giá Backtesting: Train 23 ngày -> Test 7 ngày (MAE, RMSE, MAPE, Accuracy %)
+ * Holt's Double Exponential Smoothing với Grid Search (alpha, beta) trên chuỗi ngày huấn luyện
+ */
+function holtDoubleExpForecast(dailySeries = [], alphas = [0.2, 0.4, 0.6], betas = [0.1, 0.2, 0.3]) {
+  if (!Array.isArray(dailySeries) || dailySeries.length < 2) {
+    const val = dailySeries?.[0] || 0;
+    return { forecast: Number(val.toFixed(2)), alpha: 0.4, beta: 0.1, train_sse: 0 };
+  }
+
+  let best = { forecast: dailySeries[dailySeries.length - 1], alpha: 0.4, beta: 0.1, train_sse: Infinity };
+
+  for (const alpha of alphas) {
+    for (const beta of betas) {
+      let level = dailySeries[0];
+      let trend = dailySeries[1] - dailySeries[0];
+      let sse = 0;
+
+      for (let t = 1; t < dailySeries.length; t++) {
+        const y = dailySeries[t];
+        const yHat = Math.max(0, level + trend);
+        sse += Math.pow(y - yHat, 2);
+        const nextLevel = alpha * y + (1 - alpha) * (level + trend);
+        const nextTrend = beta * (nextLevel - level) + (1 - beta) * trend;
+        level = nextLevel;
+        trend = nextTrend;
+      }
+
+      const nextDay = clamp(level + trend, 0, Math.max(10, Math.max(...dailySeries) * 2));
+      if (sse < best.train_sse) {
+        best = {
+          forecast: Number(nextDay.toFixed(2)),
+          alpha,
+          beta,
+          train_sse: Number(sse.toFixed(2)),
+        };
+      }
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Đánh giá Backtesting & Đối chứng 4 mô hình (SMA23, WMA Hold-out, WMA+Trend, Holt alpha/beta)
+ * Train 23 ngày -> Test 7 ngày (MAE, RMSE, WAPE, MAPE)
  */
 async function evaluateForecastModel(prismaInstance = prisma) {
   const now = new Date();
@@ -1229,32 +1323,68 @@ async function evaluateForecastModel(prismaInstance = prisma) {
         product_name: row.product?.name || 'Sản phẩm',
         trainQtyRecent: 0,
         trainQtyOlder: 0,
+        trainQty7: 0,
         testQty7: 0,
+        trainDailySeries: new Array(23).fill(0),
       });
     }
     const entry = productMap.get(pId);
     const qty = Number(row.quantity || 0);
-    if (expDate >= d7) entry.testQty7 += qty;
-    else if (Math.floor((d7 - expDate) / 86400000) <= 10) entry.trainQtyRecent += qty;
-    else entry.trainQtyOlder += qty;
+    if (expDate >= d7) {
+      entry.testQty7 += qty;
+    } else {
+      const daysBeforeTest = Math.floor((d7 - expDate) / 86400000);
+      if (daysBeforeTest <= 7) entry.trainQty7 += qty;
+      if (daysBeforeTest <= 10) entry.trainQtyRecent += qty;
+      else entry.trainQtyOlder += qty;
+      const bucketIdx = clamp(22 - daysBeforeTest, 0, 22);
+      entry.trainDailySeries[bucketIdx] += qty;
+    }
   }
 
   const samples = [];
+  const benchAgg = {
+    sma: { absSum: 0, sqSum: 0 },
+    wma: { absSum: 0, sqSum: 0 },
+    wmaTrend: { absSum: 0, sqSum: 0 },
+    holt: { absSum: 0, sqSum: 0 },
+    actualSum: 0,
+  };
+
   for (const p of productMap.values()) {
-    if (p.trainQtyRecent + p.trainQtyOlder === 0 || p.testQty7 === 0) continue;
+    const trainTotal = p.trainQtyRecent + p.trainQtyOlder;
+    if (trainTotal === 0 || p.testQty7 === 0) continue;
+
     const avgTrainRecent = p.trainQtyRecent / 10;
     const avgTrainOlder = p.trainQtyOlder / 13;
     const predictedDaily = Number((0.65 * avgTrainRecent + 0.35 * avgTrainOlder).toFixed(2));
+    const smaDaily = Number((trainTotal / 23).toFixed(2));
+    const tf = avgTrainRecent > 0.05 ? clamp((p.trainQty7 / 7) / avgTrainRecent, 0.75, 1.35) : 1.0;
+    const wmaTrendDaily = Number((predictedDaily * tf).toFixed(2));
+    const holtRes = holtDoubleExpForecast(p.trainDailySeries);
+
     const actualDaily = Number((p.testQty7 / 7).toFixed(2));
     const absErr = Math.abs(actualDaily - predictedDaily);
     const sqErr = Math.pow(actualDaily - predictedDaily, 2);
     const ape = actualDaily > 0 ? Math.min(100, (absErr / actualDaily) * 100) : 0;
+
+    benchAgg.actualSum += actualDaily;
+    benchAgg.sma.absSum += Math.abs(actualDaily - smaDaily);
+    benchAgg.sma.sqSum += Math.pow(actualDaily - smaDaily, 2);
+    benchAgg.wma.absSum += absErr;
+    benchAgg.wma.sqSum += sqErr;
+    benchAgg.wmaTrend.absSum += Math.abs(actualDaily - wmaTrendDaily);
+    benchAgg.wmaTrend.sqSum += Math.pow(actualDaily - wmaTrendDaily, 2);
+    benchAgg.holt.absSum += Math.abs(actualDaily - holtRes.forecast);
+    benchAgg.holt.sqSum += Math.pow(actualDaily - holtRes.forecast, 2);
 
     samples.push({
       product_id: p.product_id,
       product_code: p.product_code,
       product_name: p.product_name,
       predicted_daily: predictedDaily,
+      wma_trend_daily: wmaTrendDaily,
+      holt_daily: holtRes.forecast,
       actual_daily: actualDaily,
       abs_error: Number(absErr.toFixed(2)),
       sq_error: sqErr,
@@ -1269,9 +1399,11 @@ async function evaluateForecastModel(prismaInstance = prisma) {
       sample_count: 0,
       mae: 0,
       rmse: 0,
+      wape_pct: 0,
       mape_pct: 0,
       accuracy_pct: 0,
       status: 'INSUFFICIENT_DATA',
+      benchmark_comparison: [],
       samples: [],
     };
   }
@@ -1280,8 +1412,21 @@ async function evaluateForecastModel(prismaInstance = prisma) {
   const mae = samples.reduce((s, x) => s + x.abs_error, 0) / n;
   const rmse = Math.sqrt(samples.reduce((s, x) => s + x.sq_error, 0) / n);
   const mape = samples.reduce((s, x) => s + x.ape_pct, 0) / n;
+  const wape = benchAgg.actualSum > 0 ? (benchAgg.wma.absSum / benchAgg.actualSum) * 100 : 0;
   const accuracy = Math.max(0, 100 - mape);
   samples.sort((a, b) => b.actual_daily - a.actual_daily);
+
+  const summarize = (key, label) => {
+    const mMae = benchAgg[key].absSum / n;
+    const mRmse = Math.sqrt(benchAgg[key].sqSum / n);
+    const mWape = benchAgg.actualSum > 0 ? (benchAgg[key].absSum / benchAgg.actualSum) * 100 : 0;
+    return {
+      model: label,
+      mae: Number(mMae.toFixed(2)),
+      rmse: Number(mRmse.toFixed(2)),
+      wape_pct: Number(mWape.toFixed(1)),
+    };
+  };
 
   return {
     evaluated_at: now.toISOString(),
@@ -1289,9 +1434,16 @@ async function evaluateForecastModel(prismaInstance = prisma) {
     sample_count: n,
     mae: Number(mae.toFixed(2)),
     rmse: Number(rmse.toFixed(2)),
+    wape_pct: Number(wape.toFixed(1)),
     mape_pct: Number(mape.toFixed(1)),
     accuracy_pct: Number(accuracy.toFixed(1)),
-    status: accuracy >= 75 ? 'HEALTHY' : 'NEEDS_RECALIBRATION',
+    status: wape <= 40 || accuracy >= 75 ? 'HEALTHY' : 'NEEDS_RECALIBRATION',
+    benchmark_comparison: [
+      summarize('sma', 'SMA 23 ngày (Baseline)'),
+      summarize('wma', 'WMA (0.65 / 0.35)'),
+      summarize('wmaTrend', 'WMA + TrendFactor'),
+      summarize('holt', 'Holt Double Exp (Grid alpha, beta)'),
+    ],
     samples: samples.slice(0, 8),
   };
 }
@@ -1394,6 +1546,7 @@ module.exports = {
   evaluateAutonomousDecision,
   computeExpiryRiskIndex,
   computeExpiryDiscountRule,
+  holtDoubleExpForecast,
   calculateDynamicInventoryRisk,
   executeAutonomousReplenishments,
   generateRunoutForecast,

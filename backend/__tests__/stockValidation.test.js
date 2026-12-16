@@ -12,7 +12,13 @@ const {
   computePreferencesFromLogs,
   evaluateAutonomousDecision,
   computeExpiryDiscountRule,
+  holtDoubleExpForecast,
 } = require('../services/inventoryForecastService');
+const {
+  buildFewShotExamples,
+  applyReplenishmentGuardrails,
+  applyExpiryGuardrails,
+} = require('../services/gemini.service');
 
 describe('validateImportItem', () => {
   test('rejects zero quantity', () => {
@@ -136,6 +142,8 @@ describe('computePreferencesFromLogs', () => {
     expect(prefs.speed_bias).toBeGreaterThan(0);
     expect(prefs.learned_normal_weights.speed).toBeGreaterThan(0.25);
     expect(prefs.order_qty_bias).toBe(0.9);
+    expect(prefs.learning_algorithm).toMatch(/Logistic Regression.*L2/);
+    expect(typeof prefs.training_loss_bce).toBe('number');
   });
 });
 
@@ -209,5 +217,54 @@ describe('computeExpiryDiscountRule', () => {
     expect(res.is_long_shelf_life).toBe(false);
     expect(res.owner_decide_discount).toBe(true);
     expect(res.discount_pct).toBe(0);
+  });
+});
+
+describe('holtDoubleExpForecast', () => {
+  test('selects optimal alpha/beta by minimizing training SSE on trending series', () => {
+    const res = holtDoubleExpForecast([2, 3, 4, 5, 6, 7, 8]);
+    expect(res.forecast).toBeGreaterThan(7.5);
+    expect(res.alpha).toBeGreaterThan(0);
+    expect(res.beta).toBeGreaterThan(0);
+  });
+});
+
+describe('Gemini Domain Training & Physical Guardrails', () => {
+  test('buildFewShotExamples extracts domain precedents from feedback logs', () => {
+    const text = buildFewShotExamples([
+      { feature_type: 'REPLENISHMENT', scenario: 'RAINY_SEASON', user_action: 'MODIFIED', recommended_value: '40', final_value: '38', note: 'Chọn Masan giao nhanh' },
+      { feature_type: 'LIQUIDATION', scenario: 'NORMAL', user_action: 'ACCEPTED', recommended_value: '5', final_value: '5', note: 'Giảm 5% mốc 3 tháng' },
+    ], 'REPLENISH');
+    expect(text).toContain('RAINY_SEASON');
+    expect(text).toContain('38');
+    expect(text).not.toContain('LIQUIDATION');
+  });
+
+  test('applyReplenishmentGuardrails clamps shelf capacity and forces HOLD_ORDER to 0', () => {
+    const holdRes = applyReplenishmentGuardrails(
+      { suggested_qty: 50, chosen_supplier_name: 'Fake NCC' },
+      { decision_mode: 'HOLD_ORDER', suggested_qty: 0, shelf_free_capacity: 100, supplier_name: 'Masan', recommended_suppliers: [{ supplier_name: 'Masan' }] }
+    );
+    expect(holdRes.suggested_qty).toBe(0);
+    expect(holdRes.supplier_name).toBe('Masan');
+
+    const capRes = applyReplenishmentGuardrails(
+      { suggested_qty: 500, chosen_supplier_name: 'Masan', confidence: 0.92 },
+      { decision_mode: 'SUGGEST_APPROVAL', suggested_qty: 40, shelf_free_capacity: 60, supplier_name: 'Masan', recommended_suppliers: [{ supplier_name: 'Masan' }] }
+    );
+    expect(capRes.suggested_qty).toBe(60);
+    expect(capRes.guardrail_note).toContain('60');
+  });
+
+  test('applyExpiryGuardrails enforces OWNER_DECIDE 0% invariant for < 10-month lots', () => {
+    const rule = computeExpiryDiscountRule({ days_until_expiry: 20, total_shelf_life_days: 120 });
+    const guarded = applyExpiryGuardrails(
+      { action_type: 'EMERGENCY_SELL', discount_pct: 35 },
+      { days_until_expiry: 20, available_qty: 50, daily_velocity: 0.5, days_needed_to_sell: 100, unit: 'Gói' },
+      rule
+    );
+    expect(guarded.action_type).toBe('OWNER_DECIDE');
+    expect(guarded.discount_pct).toBe(0);
+    expect(guarded.guardrail_note).toContain('< 10 tháng');
   });
 });

@@ -171,6 +171,7 @@ async function getExpiringLots(days = 30) {
              s.name AS supplier_name,
              l.location_code,
              l.zone,
+             GREATEST(0, (vls.expiry_date - COALESCE(id_lot.mfg_date, vls.import_date)))::int AS total_shelf_life_days,
              (vls.expiry_date - CURRENT_DATE)::int AS days_left
       FROM "v_lot_stock" vls
       JOIN import_details id_lot ON id_lot.id = vls.lot_id
@@ -198,6 +199,7 @@ async function getExpiringLots(days = 30) {
         unit_price: Number(l.unit_price || 0),
         expiry_date: exp.toLocaleDateString('vi-VN'),
         days_left: daysLeft,
+        total_shelf_life_days: Number(l.total_shelf_life_days || 365),
         status: isExpired ? `Đã quá hạn ${Math.abs(daysLeft)} ngày` : `Còn ${daysLeft} ngày`,
         shelf: l.location_code ? `${l.location_code} (${l.zone})` : 'Kho chính',
         supplier_id: l.supplier_id ? Number(l.supplier_id) : null,
@@ -321,7 +323,10 @@ async function buildValidActions(riskAnalysis, expiringLots, externalContext) {
   const sellableExpiring = expiringLots.filter((l) => l.days_left >= 0 && l.quantity > 0);
   if (sellableExpiring.length > 0) {
     const topLot = sellableExpiring[0];
-    const discRule = computeExpiryDiscountRule({ days_until_expiry: topLot.days_left, total_shelf_life_days: 365 });
+    const discRule = computeExpiryDiscountRule({
+      days_until_expiry: topLot.days_left,
+      total_shelf_life_days: topLot.total_shelf_life_days || 365,
+    });
     const pct = discRule.discount_pct || 0;
     const discountPrice = Math.round((topLot.unit_price || 0) * (1 - pct / 100));
     actions.push({
@@ -361,7 +366,7 @@ async function processChatMessage({ message, history = [], user = {}, scenario =
       suggestions: [
         'Báo cáo nhanh tồn kho hôm nay',
         'Lô hàng nào sắp hết hạn trong 30 ngày?',
-        'Tồn kho bia Tiger và thịt heo CP thế nào?',
+        'Tồn kho bia Tiger và nước mắm Nam Ngư thế nào?',
         'Tư vấn rủi ro chuỗi cung ứng',
       ],
     };
@@ -383,16 +388,25 @@ async function processChatMessage({ message, history = [], user = {}, scenario =
   const autoItems = (riskAnalysis.all_products || []).filter((p) => p.decision_mode === 'AUTO_ORDER');
   const holdItems = (riskAnalysis.all_products || []).filter((p) => p.decision_mode === 'HOLD_ORDER');
 
-  // 1. Thử gọi Gemini AI cá nhân hóa theo Hồ sơ đã học & Quy tắc trọng tâm Kho
+  // 1. Thử gọi Gemini AI cá nhân hóa theo System Instruction chuyên ngành + Lịch sử kho
   if (process.env.GEMINI_API_KEY) {
     try {
-      const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash' });
+      const copilotSystemInstruction = `Bạn là Trợ lý AI Điều phối Kho hàng (Smart WMS Inventory Copilot) cho mô hình Single-Admin (22 SKU FMCG đóng gói, vòng đời >= 4 tháng, 6 kệ / 3 Zones, 9 NCC).
+PHẠM VI NGHIÊM NGẶT: Chỉ tư vấn nghiệp vụ Quản lý Kho (nhập bổ sung, chọn nhà cung cấp theo trọng số L2, mua nhiều hay ít, hàng đang về, sức chứa kệ, hạn dùng FEFO phân tầng 10 tháng, tự ra quyết định). KHÔNG bịa đặt số liệu ngoài context PostgreSQL cung cấp và KHÔNG tư vấn chiến lược bán hàng lẻ.`;
+
+      const model = genAI.getGenerativeModel({
+        model: 'gemini-2.0-flash',
+        systemInstruction: copilotSystemInstruction,
+        generationConfig: { temperature: 0.2 },
+      });
+
+      const benchmarkNote = (backtest.benchmark_comparison || [])
+        .map((b) => `${b.model}: MAE=${b.mae}, WAPE=${b.wape_pct}%`)
+        .join(' | ');
 
       const systemPrompt = `
-Bạn là Trợ lý AI Điều phối Kho hàng (Smart WMS Inventory Copilot).
-PHẠM VI NGHIÊM NGẶT: Chỉ tư vấn nghiệp vụ Quản lý Kho (nhập bổ sung, chọn nhà cung cấp, mua nhiều hay ít, hàng đang về, sức chứa kệ, hạn dùng FEFO, tự ra quyết định). KHÔNG tư vấn chiến lược bán hàng lẻ hay upsell giỏ hàng khách.
-
---- HỒ SƠ ĐÃ HỌC & CÁ NHÂN HÓA KHO ---
+--- HỒ SƠ HỌC L2 & CÁ NHÂN HÓA KHO ---
+- Thuật toán: ${learnedProfile.learning_algorithm || 'Online Pairwise Logistic Regression + L2'}
 - Xu hướng thủ kho đã học: ${learnedProfile.learned_summary || 'Mặc định cân bằng'}
 - Mặt hàng đủ điều kiện AI Tự động đặt hàng (AUTO_ORDER): ${autoItems.length} SP (${autoItems.map((p) => p.product_code).join(', ') || 'Không'})
 - Mặt hàng AI Tự quyết định hoãn mua (HOLD_ORDER): ${holdItems.length} SP (${holdItems.map((p) => `${p.product_code}: ${p.decision_reason}`).slice(0, 3).join(' | ') || 'Không'})
@@ -414,7 +428,7 @@ PHẠM VI NGHIÊM NGẶT: Chỉ tư vấn nghiệp vụ Quản lý Kho (nhập b
       )}
 - Lô cận hạn (30 ngày): ${JSON.stringify(expiringLots.slice(0, 5))}
 - Kết quả tra cứu SP: ${JSON.stringify(searchResults.slice(0, 4))}
-- Backtesting 7d: MAE=${backtest.mae}, MAPE=${backtest.mape_pct}%, Chính xác=${backtest.accuracy_pct}% | Feedback Acceptance=${feedbackStats.acceptance_rate_pct}%
+- Backtesting 7d (n=${backtest.sample_count}): MAE=${backtest.mae}, RMSE=${backtest.rmse}, WAPE=${backtest.wape_pct ?? 'N/A'}% | Đối chứng: ${benchmarkNote || 'N/A'} | Feedback Acceptance=${feedbackStats.acceptance_rate_pct}%
 
 --- NGỮ CẢNH MÙA VỤ ---
 - Kịch bản: ${externalContext.scenario_title} | ${externalContext.weather_briefing}

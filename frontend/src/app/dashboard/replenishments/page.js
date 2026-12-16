@@ -449,15 +449,28 @@ export default function ReplenishmentPage() {
                         {s.xai_trace && (
                           <details className="rounded-lg border border-purple-100 dark:border-purple-900/50 bg-purple-50/50 dark:bg-purple-950/20 px-3 py-2 text-[11px] text-slate-700 dark:text-slate-300">
                             <summary className="cursor-pointer font-semibold text-purple-700 dark:text-purple-300">
-                              📐 Xem luồng tính toán AI (Input ➔ WMA ➔ ROP Động ➔ Chấm điểm NCC)
+                              📐 Xem luồng tính toán AI (Input ➔ WMA ➔ ROP Động ➔ Chấm điểm NCC
+                              {s.confidence ? ` • Tin cậy ${Math.round(s.confidence * 100)}%` : ''})
                             </summary>
                             <div className="mt-2 space-y-1 font-mono text-[10.5px]">
                               <div>
                                 • <strong>Input DB:</strong> Tồn={s.xai_trace.inputs.current_stock}, Min={s.xai_trace.inputs.min_stock}, Xuất 30d={s.xai_trace.inputs.export_30d_total}, Cự ly NCC={s.xai_trace.inputs.distance_km}km ({s.xai_trace.inputs.scenario})
+                                {s.few_shot_count > 0 ? ` • Few-shot học=${s.few_shot_count} tiền lệ` : ''}
                               </div>
                               {s.xai_trace.steps.map((st, stIdx) => (
                                 <div key={stIdx}>• {st}</div>
                               ))}
+                              {s.ai_engine === 'gemini-2.0-flash' && Array.isArray(s.reasoning_steps) && s.reasoning_steps.length > 0 && (
+                                <div className="pt-1 border-t border-purple-200/60 dark:border-purple-800/50 text-indigo-700 dark:text-indigo-300">
+                                  <strong>🧠 Suy luận Gemini Chain-of-Thought:</strong>
+                                  {s.reasoning_steps.map((rs, rIdx) => (
+                                    <div key={rIdx}>  {rIdx + 1}. {rs}</div>
+                                  ))}
+                                </div>
+                              )}
+                              {s.guardrail_note && (
+                                <div className="text-amber-700 dark:text-amber-300">🛡️ {s.guardrail_note}</div>
+                              )}
                             </div>
                           </details>
                         )}

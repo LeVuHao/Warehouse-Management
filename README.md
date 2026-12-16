@@ -1,7 +1,7 @@
 # Smart WMS — Hệ thống Quản lý Kho Thông minh & Ra quyết định Bổ sung Hàng hóa Tự động
 
 > **Đề tài môn Học Các Hệ Thống Thông Minh (PTIT TP.HCM)**  
-> **Giảng viên hướng dẫn:** ThS. Nguyễn Ngô Duy  
+> **Giảng viên hướng dẫn:** ThS. Nguyễn Ngọc Duy  
 > **Repository chính:** `LeVuHao/Warehouse-Management` (đồng bộ trên nhánh `main` và `test`)
 
 Hệ thống **Smart WMS** tập trung chuyên sâu vào **quản lý tồn kho thông minh và khuyến nghị vận hành kho nội bộ** theo mô hình **một vai trò thống nhất (`admin` — Quản lý kiêm Vận hành kho)**. Toàn bộ quy trình vận hành kho (tạo phiếu nhập, xác nhận hàng về, kiểm nhận QC + QR Code, xuất kho FEFO, trả hàng NCC) được hợp nhất cho tài khoản `admin` thực hiện xuyên suốt, giúp giảm thao tác dư thừa khi vận hành/demo và dồn trọng tâm vào các động cơ AI hỗ trợ ra quyết định.

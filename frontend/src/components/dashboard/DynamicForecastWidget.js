@@ -626,8 +626,10 @@ export default function DynamicForecastWidget() {
                     <span className="text-[10px] text-slate-400 block">RMSE: {backtestData.rmse}</span>
                   </div>
                   <div className="rounded-lg bg-white dark:bg-slate-900/60 p-2 text-center border border-teal-100 dark:border-teal-900/40">
-                    <span className="text-[10px] text-slate-400 block">Độ chính xác</span>
-                    <span className="font-extrabold text-sm text-emerald-600 dark:text-emerald-400">{backtestData.accuracy_pct}%</span>
+                    <span className="text-[10px] text-slate-400 block">WAPE (%)</span>
+                    <span className="font-extrabold text-sm text-emerald-600 dark:text-emerald-400">
+                      {backtestData.wape_pct !== undefined ? `${backtestData.wape_pct}%` : `${backtestData.accuracy_pct}%`}
+                    </span>
                     <span className="text-[10px] text-slate-400 block">n = {backtestData.sample_count} SP</span>
                   </div>
                   <div className="rounded-lg bg-white dark:bg-slate-900/60 p-2 text-center border border-indigo-100 dark:border-indigo-900/40">
@@ -636,10 +638,35 @@ export default function DynamicForecastWidget() {
                       {feedbackStats?.acceptance_rate_pct ?? 0}%
                     </span>
                     <span className="text-[10px] text-slate-400 block">
-                      {feedbackStats?.accepted_count ?? 0}/{feedbackStats?.total_interactions ?? 0} lượt nhận
+                      {feedbackStats?.accepted_count ?? 0} nhận • {feedbackStats?.modified_count ?? 0} sửa / {feedbackStats?.total_interactions ?? 0} log
                     </span>
                   </div>
                 </div>
+
+                {showBacktestPanel && backtestData.benchmark_comparison?.length > 0 && (
+                  <div className="overflow-x-auto rounded-lg border border-indigo-100 dark:border-indigo-900/40 bg-white dark:bg-slate-900/60">
+                    <table className="w-full text-left text-[10.5px]">
+                      <thead className="bg-indigo-50 dark:bg-slate-800 text-indigo-700 dark:text-indigo-300">
+                        <tr>
+                          <th className="px-2.5 py-1.5">Mô hình đối chứng (Train 23d ➔ Test 7d)</th>
+                          <th className="px-2.5 py-1.5 text-right">MAE</th>
+                          <th className="px-2.5 py-1.5 text-right">RMSE</th>
+                          <th className="px-2.5 py-1.5 text-right">WAPE</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {backtestData.benchmark_comparison.map((b) => (
+                          <tr key={b.model}>
+                            <td className="px-2.5 py-1 font-medium">{b.model}</td>
+                            <td className="px-2.5 py-1 text-right">{b.mae}</td>
+                            <td className="px-2.5 py-1 text-right">{b.rmse}</td>
+                            <td className="px-2.5 py-1 text-right font-semibold text-teal-700 dark:text-teal-300">{b.wape_pct}%</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
 
                 {showBacktestPanel && backtestData.samples?.length > 0 && (
                   <div className="overflow-x-auto rounded-lg border border-teal-100 dark:border-teal-900/40 bg-white dark:bg-slate-900/60">

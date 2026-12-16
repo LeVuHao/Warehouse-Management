@@ -483,7 +483,10 @@ exports.getAiLiquidationAdvice = async (req, res) => {
       return res.json({ advice: [], ai_engine: 'rule-based-fallback', message: 'Chưa có lô hàng nào ở mức nguy cơ CRITICAL hoặc HIGH.' });
     }
 
-    const advice = await getExpiryLiquidationAdvice(enrichedLotsRaw);
+    const recentFeedbackLogs = await prisma.aiFeedbackLog
+      .findMany({ orderBy: { created_at: 'desc' }, take: 12 })
+      .catch(() => []);
+    const advice = await getExpiryLiquidationAdvice(enrichedLotsRaw, recentFeedbackLogs);
     return res.json({
       generated_at: new Date().toISOString(),
       total_lots: enrichedLotsRaw.length,
@@ -1138,7 +1141,10 @@ exports.getAiReplenishmentSuggestions = async (req, res) => {
       };
     });
 
-    const suggestions = await getReplenishmentSuggestions(enrichedProducts, learnedPrefs);
+    const recentFeedbackLogs = await prisma.aiFeedbackLog
+      .findMany({ orderBy: { created_at: 'desc' }, take: 12 })
+      .catch(() => []);
+    const suggestions = await getReplenishmentSuggestions(enrichedProducts, learnedPrefs, recentFeedbackLogs);
 
     return res.json({
       generated_at: new Date().toISOString(),

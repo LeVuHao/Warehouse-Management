@@ -1,12 +1,150 @@
 const { GoogleGenerativeAI } = require('@google/generative-ai');
+const { computeExpiryDiscountRule } = require('./inventoryForecastService');
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
 
+const WAREHOUSE_SYSTEM_INSTRUCTION = `Bạn là Chuyên gia AI Điều phối Tồn kho Nội bộ cho hệ thống Smart WMS (22 SKU đóng gói FMCG, 3 Zones kệ, 9 Nhà cung cấp, mô hình Single-Admin).
+NGUYÊN TẮC BẮT BUỘC CỦA KHO:
+1. PHẠM VI: Tuyệt đối KHÔNG tư vấn bán hàng lẻ hay marketing upsell; chỉ phân tích bài toán kho: tồn kho, hàng đang về (incoming_stock), sức chứa kệ (shelf_free_capacity), tốc độ xuất (WMA+Trend), điểm đặt hàng lại động (ROP) và chọn nhà cung cấp tối ưu theo bộ trọng số đã học từ ai_feedback_logs.
+2. CHỐNG ĐẶT TRÙNG & TRẦN KỆ: Nếu decision_mode là "HOLD_ORDER" thì bắt buộc suggested_qty = 0. Không bao giờ đề xuất vượt quá shelf_free_capacity của Zone.
+3. ĐÁNH ĐỔI NHÀ CUNG CẤP: Chọn nhà cung cấp có tên nằm đúng trong danh sách competing_suppliers theo sự cân bằng Giá – Lead Time hiệu dụng – QC – Cự ly và các tiền lệ đã học của chủ kho.
+4. MÙA VỤ: Vào Mùa mưa (RAINY_SEASON), nhóm đồ khô tích trữ (DRY_STOCKPILE) ưu tiên giữ đệm 10% lần nhập gần nhất khi tồn <= 20%; nhóm nhạy ẩm (HUMIDITY_SENSITIVE) nhập ít chu kỳ ngắn 5 ngày để tránh ẩm mốc.`;
+
+const FEFO_SYSTEM_INSTRUCTION = `Bạn là Chuyên gia AI Giám sát Hạn dùng FEFO cho hệ thống Smart WMS (hàng đóng gói FMCG vòng đời >= 4 tháng).
+NGUYÊN TẮC BẮT BUỘC:
+1. Chỉ đề xuất nghiệp vụ kho: Trả NCC (RETURN), Xuất giải phóng FEFO (SELL/DISCOUNT), hoặc Tiêu hủy (DISPOSE). KHÔNG tư vấn bán lẻ.
+2. PHÂN TẦNG VÒNG ĐỜI 10 THÁNG (300 ngày = HSD - NSX):
+   - Lô hết hạn (days_until_expiry <= 0): bắt buộc action_type = "DISPOSE", discount_pct = 0.
+   - Nhóm vòng đời < 10 tháng (< 300 ngày, nhóm bánh quy/snack nhạy ẩm): bắt buộc action_type = "OWNER_DECIDE", discount_pct = 0 để chủ kho tự quyết định % giảm.
+   - Nhóm vòng đời >= 10 tháng (>= 300 ngày): còn 31–90 ngày (~3 tháng cuối) ưu tiên giảm nhẹ 5% để xuất sớm; còn <= 30 ngày nâng lên 15% / 30% / 40% hoặc trả NCC.`;
+
+function buildFewShotExamples(feedbackLogs = [], mode = 'REPLENISH') {
+  const target = mode === 'LIQUIDATION' ? 'LIQUIDATION' : 'REPLENISH';
+  const filtered = (feedbackLogs || [])
+    .filter((l) => String(l.feature_type || '').toUpperCase().includes(target))
+    .slice(0, 4);
+
+  if (filtered.length === 0) {
+    return target === 'REPLENISH'
+      ? 'Chưa có tiền lệ chỉnh tay; áp dụng cân bằng trọng số Giá/Tốc độ/QC/Cự ly theo bộ trọng số hiện hành.'
+      : 'Chưa có tiền lệ thanh lý; áp dụng chuẩn phân tầng 10 tháng FEFO.';
+  }
+
+  return filtered
+    .map((l, idx) => {
+      const actionLabel = l.user_action || 'ACCEPTED';
+      const qtyChange =
+        l.recommended_value && l.final_value
+          ? ` | Đề xuất=${l.recommended_value} -> Thủ kho chốt=${l.final_value}`
+          : '';
+      return `Tiền lệ #${idx + 1} [${l.scenario || 'NORMAL'} - ${actionLabel}${qtyChange}]: ${l.note || 'Chấp nhận khuyến nghị chuẩn'}`;
+    })
+    .join('\n');
+}
+
 /**
- * Gợi ý đặt hàng bổ sung cá nhân hóa theo Hồ sơ đã học của Kho, Nguồn cung cạnh tranh,
- * Nguồn đầu ra, Tồn đang về & Sức chứa kệ + Rule-based Fallback chịu lỗi.
+ * Guardrail vật lý bắt buộc cho kết quả Gemini Bổ sung hàng
  */
-async function getReplenishmentSuggestions(enrichedProducts, learnedProfile = {}) {
+function applyReplenishmentGuardrails(aiItem, product) {
+  let finalQty = product.suggested_qty;
+  let guardrailNote = null;
+
+  if (product.decision_mode === 'HOLD_ORDER') {
+    finalQty = 0;
+    guardrailNote = 'Guardrail: Khóa lượng đặt = 0 theo trạng thái HOLD_ORDER.';
+  } else if (aiItem?.suggested_qty !== undefined && Number.isFinite(Number(aiItem.suggested_qty))) {
+    let candidate = Math.max(0, Math.round(Number(aiItem.suggested_qty)));
+    if (
+      product.shelf_free_capacity !== null &&
+      product.shelf_free_capacity !== undefined &&
+      candidate > product.shelf_free_capacity
+    ) {
+      candidate = Math.max(0, product.shelf_free_capacity);
+      guardrailNote = `Guardrail: Cắt lượng gợi ý của LLM về trần sức chứa kệ (${candidate}).`;
+    }
+    if (candidate === 0 && product.suggested_qty > 0 && product.decision_mode !== 'HOLD_ORDER') {
+      finalQty = product.suggested_qty;
+    } else {
+      finalQty = candidate;
+    }
+  }
+
+  const validSupplierNames = new Set((product.recommended_suppliers || []).map((s) => s.supplier_name));
+  const chosenSupplier =
+    aiItem?.chosen_supplier_name && validSupplierNames.has(aiItem.chosen_supplier_name)
+      ? aiItem.chosen_supplier_name
+      : product.supplier_name;
+
+  const steps = Array.isArray(aiItem?.reasoning_steps) && aiItem.reasoning_steps.length > 0
+    ? aiItem.reasoning_steps.slice(0, 3).map((s) => String(s))
+    : product.xai_trace?.steps?.slice(0, 3) || [];
+
+  const confidence =
+    aiItem?.confidence !== undefined && Number.isFinite(Number(aiItem.confidence))
+      ? Math.max(0, Math.min(1, Number(aiItem.confidence)))
+      : 0.85;
+
+  return {
+    suggested_qty: finalQty,
+    supplier_name: chosenSupplier,
+    reasoning_steps: steps,
+    confidence: Number(confidence.toFixed(2)),
+    guardrail_note: guardrailNote,
+  };
+}
+
+/**
+ * Guardrail nghiệp vụ bắt buộc cho kết quả Gemini FEFO
+ */
+function applyExpiryGuardrails(aiItem, lot, rule) {
+  let discountPct = rule.discount_pct;
+  let actionType = rule.action_type;
+  let guardrailNote = null;
+
+  if (Number(lot.days_until_expiry) <= 0) {
+    actionType = 'DISPOSE';
+    discountPct = 0;
+  } else if (rule.owner_decide_discount) {
+    actionType = 'OWNER_DECIDE';
+    discountPct = 0;
+    if (aiItem?.discount_pct && Number(aiItem.discount_pct) > 0) {
+      guardrailNote = 'Guardrail: Khóa % = 0 vì vòng đời < 10 tháng do chủ kho tự quyết.';
+    }
+  } else if (aiItem?.discount_pct !== undefined && Number.isFinite(Number(aiItem.discount_pct))) {
+    discountPct = Math.max(0, Math.min(50, Math.round(Number(aiItem.discount_pct))));
+    actionType = aiItem?.action_type || rule.action_type;
+  }
+
+  const steps = Array.isArray(aiItem?.reasoning_steps) && aiItem.reasoning_steps.length > 0
+    ? aiItem.reasoning_steps.slice(0, 3).map((s) => String(s))
+    : [
+        `Đo vòng đời: Tổng HSD ${rule.shelf_life_months} tháng, còn ${lot.days_until_expiry} ngày.`,
+        `Tốc độ xuất ${lot.daily_velocity}/ngày -> Cần ${lot.days_needed_to_sell} ngày để xuất hết ${lot.available_qty} ${lot.unit}.`,
+        `Áp dụng chính sách ${rule.policy_label}.`,
+      ];
+
+  const confidence =
+    aiItem?.confidence !== undefined && Number.isFinite(Number(aiItem.confidence))
+      ? Math.max(0, Math.min(1, Number(aiItem.confidence)))
+      : 0.88;
+
+  return {
+    action_type: actionType,
+    discount_pct: discountPct,
+    reasoning_steps: steps,
+    confidence: Number(confidence.toFixed(2)),
+    guardrail_note: guardrailNote,
+  };
+}
+
+/**
+ * Gợi ý đặt hàng bổ sung cá nhân hóa theo Hồ sơ đã học L2, Few-shot từ ai_feedback_logs & Guardrails.
+ */
+async function getReplenishmentSuggestions(enrichedProducts, learnedProfile = {}, feedbackLogs = []) {
+  const fewShotCount = (feedbackLogs || []).filter((l) =>
+    String(l.feature_type || '').toUpperCase().includes('REPLENISH')
+  ).length;
+
   const computeFallback = () => {
     return enrichedProducts.map((p) => {
       let dynamicReason = p.decision_reason || '';
@@ -52,6 +190,10 @@ async function getReplenishmentSuggestions(enrichedProducts, learnedProfile = {}
         quantity_stance_label: p.quantity_stance_label || 'Mua định mức chuẩn',
         decision_reason: p.decision_reason || dynamicReason,
         xai_trace: p.xai_trace || null,
+        reasoning_steps: p.xai_trace?.steps?.slice(0, 3) || [],
+        confidence: 0.85,
+        few_shot_count: fewShotCount,
+        guardrail_note: null,
         ai_engine: 'rule-based-fallback',
         reason: dynamicReason,
       };
@@ -64,17 +206,19 @@ async function getReplenishmentSuggestions(enrichedProducts, learnedProfile = {}
   }
 
   const profileNote = learnedProfile?.learned_summary || 'Chưa có lịch sử hiệu chỉnh trọng số; dùng bộ trọng số cân bằng.';
+  const fewShotText = buildFewShotExamples(feedbackLogs, 'REPLENISH');
 
   const prompt = `
-Bạn là Chuyên gia AI Điều phối Kho hàng nội bộ (Warehouse Inventory AI).
-KHÔNG tư vấn bán hàng/upsell khách lẻ; chỉ tập trung phân tích: (1) Nên mua nhiều, mua ít hay tự hoãn mua, (2) Chọn nhà cung cấp nào tối ưu theo hồ sơ đã học của kho.
-
---- HỒ SƠ ĐÃ HỌC TỪ PHẢN HỒI THỦ KHO (PERSONALIZATION) ---
-- Chiến lược ưu tiên đã học: ${profileNote}
-- Hệ số điều chỉnh lượng đặt học được: ${learnedProfile?.order_qty_bias || 1.0}x
+--- HỒ SƠ HỌC L2 TỪ PHẢN HỒI THỦ KHO ---
+- Thuật toán: ${learnedProfile?.learning_algorithm || 'Online Pairwise Logistic Regression + L2'}
+- Chiến lược ưu tiên: ${profileNote}
+- Hệ số điều chỉnh lượng đặt: ${learnedProfile?.order_qty_bias || 1.0}x
 - Trọng số NCC áp dụng: ${JSON.stringify(learnedProfile?.learned_normal_weights || {})}
 
---- DỮ LIỆU NGUỒN CUNG, ĐẦU RA & SỨC CHỨA KỆ ---
+--- TIỀN LỆ QUYẾT ĐỊNH CỦA CHỦ KHO (DYNAMIC FEW-SHOT TRAINING) ---
+${fewShotText}
+
+--- DỮ LIỆU ĐẦU VÀO THỜI GIAN THỰC CỦA KHO ---
 ${JSON.stringify(
     enrichedProducts.map((p) => ({
       product_id: p.product_id,
@@ -86,14 +230,14 @@ ${JSON.stringify(
       shelf_free_capacity: p.shelf_free_capacity,
       min_stock: p.min_stock,
       daily_velocity: p.daily_velocity,
+      dynamic_rop: p.reorder_point,
       estimated_runout_days: p.runout_days,
       seasonal_role: p.seasonal_badge,
       decision_mode: p.decision_mode,
       auto_rule: p.auto_rule || null,
       last_import_qty: p.last_import_qty || 0,
       quantity_stance: p.quantity_stance_label,
-      suggested_qty_by_algo: p.suggested_qty,
-      competing_suppliers: (p.recommended_suppliers || []).slice(0, 2).map((s) => ({
+      competing_suppliers: (p.recommended_suppliers || []).slice(0, 3).map((s) => ({
         name: s.supplier_name,
         score: s.total_score,
         price: s.contract_price,
@@ -105,23 +249,32 @@ ${JSON.stringify(
     2
   )}
 
-Yêu cầu:
-1. Nếu decision_mode là "HOLD_ORDER", giữ suggested_qty = 0 và giải thích vì sao kho hoãn mua (có hàng đang về hoặc kệ đầy/chậm).
-2. Với các mặt hàng cần nhập, nêu rõ lý do chọn NCC #1 dựa trên trọng số đã học của kho (giá vs tốc độ vs QC) và giải thích vì sao nên mua nhiều hay mua ít (mùa vụ, tốc độ xuất, chỗ trống kệ).
-3. Không bịa tên NCC ngoài danh sách.
-
-Trả về ĐÚNG JSON array (không thêm text ngoài JSON):
+Hãy tự suy luận theo tiền lệ chủ kho và nguyên tắc kho (không tự bịa NCC ngoài danh sách), trả về ĐÚNG JSON array:
 [
   {
     "product_id": <số>,
-    "suggested_qty": <số nguyên >= 0>,
+    "chosen_supplier_name": "<tên NCC chính xác trong competing_suppliers>",
+    "suggested_qty": <số nguyên >= 0; nếu HOLD_ORDER bắt buộc 0>,
     "priority": "urgent|high|medium",
-    "reason": "<phân tích cá nhân hóa 1-2 câu tập trung vào bài toán kho>"
+    "confidence": <số từ 0.0 đến 1.0>,
+    "reasoning_steps": [
+      "<Bước 1: Đánh giá tồn + hàng đang về + sức chứa kệ>",
+      "<Bước 2: So sánh đánh đổi Giá/Tốc độ/QC giữa các NCC theo hồ sơ kho>",
+      "<Bước 3: Chốt lượng đặt theo mùa vụ và quy tắc an toàn>"
+    ],
+    "reason": "<tóm tắt 1-2 câu sắc gọn cho thủ kho>"
   }
 ]`;
 
   try {
-    const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash' });
+    const model = genAI.getGenerativeModel({
+      model: 'gemini-2.0-flash',
+      systemInstruction: WAREHOUSE_SYSTEM_INSTRUCTION,
+      generationConfig: {
+        responseMimeType: 'application/json',
+        temperature: 0.15,
+      },
+    });
     const result = await model.generateContent(prompt);
     const text = result.response.text().trim();
 
@@ -132,12 +285,7 @@ Trả về ĐÚNG JSON array (không thêm text ngoài JSON):
 
     return enrichedProducts.map((p) => {
       const aiItem = aiOutputs.find((item) => Number(item.product_id) === Number(p.product_id));
-      const finalQty =
-        p.decision_mode === 'HOLD_ORDER'
-          ? 0
-          : aiItem?.suggested_qty !== undefined && Number(aiItem.suggested_qty) >= 0
-          ? Number(aiItem.suggested_qty)
-          : p.suggested_qty;
+      const guarded = applyReplenishmentGuardrails(aiItem, p);
 
       return {
         product_id: p.product_id,
@@ -150,9 +298,9 @@ Trả về ĐÚNG JSON array (không thêm text ngoài JSON):
         last_import_qty: p.last_import_qty || 0,
         shelf_free_capacity: p.shelf_free_capacity ?? null,
         min_stock: p.min_stock,
-        suggested_qty: finalQty,
+        suggested_qty: guarded.suggested_qty,
         supplier_id: p.supplier_id,
-        supplier_name: p.supplier_name,
+        supplier_name: guarded.supplier_name,
         estimated_price: p.estimated_price,
         priority: aiItem?.priority || p.priority,
         daily_velocity: p.daily_velocity,
@@ -171,6 +319,10 @@ Trả về ĐÚNG JSON array (không thêm text ngoài JSON):
         quantity_stance_label: p.quantity_stance_label || 'Mua định mức chuẩn',
         decision_reason: p.decision_reason || '',
         xai_trace: p.xai_trace || null,
+        reasoning_steps: guarded.reasoning_steps,
+        confidence: guarded.confidence,
+        few_shot_count: fewShotCount,
+        guardrail_note: guarded.guardrail_note,
         ai_engine: 'gemini-2.0-flash',
         reason: aiItem?.reason || p.decision_reason || p.baseline_reason,
       };
@@ -181,15 +333,15 @@ Trả về ĐÚNG JSON array (không thêm text ngoài JSON):
   }
 }
 
-const { computeExpiryDiscountRule } = require('./inventoryForecastService');
-
 /**
- * Tư vấn xử lý lô cận hạn / quá hạn trong kho (FEFO Liquidation / Return to Supplier / Dispose)
- * Phân tách rõ theo Tổng vòng đời HSD:
- *  - HSD >= 10 tháng (>= 300d): còn 31-90d (3 tháng) -> giảm 5%; 16-30d -> 15%; 8-15d -> 30%; 1-7d -> 40%
- *  - HSD < 10 tháng (< 300d): nhóm nhạy cảm -> Chủ kho chủ động quyết định % giảm
+ * Tư vấn xử lý lô cận hạn / quá hạn trong kho (FEFO Liquidation / Return / Dispose)
+ * Sử dụng System Instruction + Dynamic Few-Shot + Guardrails phân tầng 10 tháng.
  */
-async function getExpiryLiquidationAdvice(enrichedLots) {
+async function getExpiryLiquidationAdvice(enrichedLots, feedbackLogs = []) {
+  const fewShotCount = (feedbackLogs || []).filter((l) =>
+    String(l.feature_type || '').toUpperCase().includes('LIQUIDATION')
+  ).length;
+
   const computeFallbackAdvice = () =>
     enrichedLots.map((lot) => {
       let reason;
@@ -211,6 +363,8 @@ async function getExpiryLiquidationAdvice(enrichedLots) {
       } else {
         reason = `Lô ${lot.batch_code} (HSD ≥ 10 tháng) còn ${d} ngày — cần ${lot.days_needed_to_sell} ngày để xuất hết. Đề xuất giảm ${rule.discount_pct}% hoặc trả NCC để thu hồi ${lossRisk} đ.`;
       }
+
+      const guarded = applyExpiryGuardrails(null, lot, rule);
 
       return {
         lot_id: lot.lot_id,
@@ -237,10 +391,14 @@ async function getExpiryLiquidationAdvice(enrichedLots) {
         seasonal_badge: lot.seasonal_badge || 'Ổn định',
         xai_formula: lot.xai_formula || '',
         urgency: rule.urgency,
-        action_type: rule.action_type,
-        discount_pct: rule.discount_pct,
+        action_type: guarded.action_type,
+        discount_pct: guarded.discount_pct,
         potential_loss: lot.potential_loss,
-        estimated_recovery: Math.round((lot.potential_loss || 0) * (1 - rule.discount_pct / 100)),
+        estimated_recovery: Math.round((lot.potential_loss || 0) * (1 - guarded.discount_pct / 100)),
+        reasoning_steps: guarded.reasoning_steps,
+        confidence: guarded.confidence,
+        few_shot_count: fewShotCount,
+        guardrail_note: guarded.guardrail_note,
         ai_engine: 'rule-based-fallback',
         reason,
       };
@@ -250,13 +408,13 @@ async function getExpiryLiquidationAdvice(enrichedLots) {
     return computeFallbackAdvice();
   }
 
-  const prompt = `
-Bạn là Chuyên gia Quản trị Tồn kho FEFO & Xử lý Hàng cận hạn.
-Quy tắc chính sách của kho:
-- Chỉ tư vấn nghiệp vụ kho (Trả NCC, Xuất giải phóng kho FEFO, hoặc Tiêu hủy — KHÔNG tư vấn bán lẻ).
-- Hàng có tổng HSD >= 10 tháng (>= 300 ngày): khi còn 31-90 ngày (3 tháng cuối) ưu tiên giảm nhẹ 5% để xuất sớm; còn <= 30d tăng lên 15% / 30% / 40%.
-- Hàng có tổng HSD < 10 tháng (< 300 ngày): đặt action_type = "OWNER_DECIDE", discount_pct = 0 để chủ kho chủ động quyết định mức giảm phù hợp.
+  const fewShotText = buildFewShotExamples(feedbackLogs, 'LIQUIDATION');
 
+  const prompt = `
+--- TIỀN LỆ XỬ LÝ CẬN HẠN CỦA CHỦ KHO (DYNAMIC FEW-SHOT TRAINING) ---
+${fewShotText}
+
+--- DANH SÁCH LÔ HÀNG CẦN PHÂN TÍCH ---
 ${JSON.stringify(
     enrichedLots.map((l) => {
       const rule = computeExpiryDiscountRule({
@@ -272,7 +430,6 @@ ${JSON.stringify(
         total_shelf_life_days: l.total_shelf_life_days || 365,
         shelf_life_months: rule.shelf_life_months,
         is_long_shelf_life: rule.is_long_shelf_life,
-        suggested_policy_discount_pct: rule.discount_pct,
         available_qty: l.available_qty,
         daily_velocity: l.daily_velocity,
         days_needed_to_sell: l.days_needed_to_sell,
@@ -289,13 +446,26 @@ Trả về ĐÚNG JSON array:
     "lot_id": <số>,
     "urgency": "CRITICAL|HIGH|MEDIUM",
     "action_type": "EARLY_DISCOUNT_5|OWNER_DECIDE|EMERGENCY_SELL|RETURN_OR_DISCOUNT|PROMOTIONAL_DISCOUNT|DISPOSE",
-    "discount_pct": <0-50>,
+    "discount_pct": <0-50; nếu < 10 tháng bắt buộc 0>,
+    "confidence": <0.0-1.0>,
+    "reasoning_steps": [
+      "<Bước 1: Đánh giá vòng đời >=10t hay <10t và số ngày còn lại>",
+      "<Bước 2: So sánh DaysNeeded vs DaysLeft>",
+      "<Bước 3: Đề xuất % giảm hoặc Trả NCC thu hồi vốn>"
+    ],
     "reason": "<phân tích nghiệp vụ kho ngắn gọn 1-2 câu>"
   }
 ]`;
 
   try {
-    const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash' });
+    const model = genAI.getGenerativeModel({
+      model: 'gemini-2.0-flash',
+      systemInstruction: FEFO_SYSTEM_INSTRUCTION,
+      generationConfig: {
+        responseMimeType: 'application/json',
+        temperature: 0.15,
+      },
+    });
     const result = await model.generateContent(prompt);
     const text = result.response.text().trim();
     const jsonMatch = text.match(/\[[\s\S]*\]/);
@@ -308,11 +478,7 @@ Trả về ĐÚNG JSON array:
         days_until_expiry: lot.days_until_expiry,
         total_shelf_life_days: lot.total_shelf_life_days || 365,
       });
-      const disc = rule.owner_decide_discount
-        ? 0
-        : ai?.discount_pct !== undefined
-        ? Number(ai.discount_pct)
-        : rule.discount_pct;
+      const guarded = applyExpiryGuardrails(ai, lot, rule);
       return {
         ...lot,
         shelf_life_months: rule.shelf_life_months,
@@ -320,9 +486,13 @@ Trả về ĐÚNG JSON array:
         owner_decide_discount: rule.owner_decide_discount,
         policy_label: rule.policy_label,
         urgency: ai?.urgency || rule.urgency,
-        action_type: rule.owner_decide_discount ? 'OWNER_DECIDE' : (ai?.action_type || rule.action_type),
-        discount_pct: disc,
-        estimated_recovery: Math.round((lot.potential_loss || 0) * (1 - disc / 100)),
+        action_type: guarded.action_type,
+        discount_pct: guarded.discount_pct,
+        estimated_recovery: Math.round((lot.potential_loss || 0) * (1 - guarded.discount_pct / 100)),
+        reasoning_steps: guarded.reasoning_steps,
+        confidence: guarded.confidence,
+        few_shot_count: fewShotCount,
+        guardrail_note: guarded.guardrail_note,
         ai_engine: 'gemini-2.0-flash',
         reason: ai?.reason || `Ưu tiên xử lý lô ${lot.batch_code} còn ${lot.days_until_expiry} ngày.`,
       };
@@ -333,4 +503,10 @@ Trả về ĐÚNG JSON array:
   }
 }
 
-module.exports = { getReplenishmentSuggestions, getExpiryLiquidationAdvice };
+module.exports = {
+  getReplenishmentSuggestions,
+  getExpiryLiquidationAdvice,
+  buildFewShotExamples,
+  applyReplenishmentGuardrails,
+  applyExpiryGuardrails,
+};
