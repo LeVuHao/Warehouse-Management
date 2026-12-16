@@ -2,19 +2,20 @@
 
 > **Đề tài môn Phát triển các Hệ thống Thông minh (PTIT TP.HCM)**  
 > **Giảng viên hướng dẫn:** ThS. Nguyễn Ngọc Duy  
-> **Repository chính:** `LeVuHao/Warehouse-Management` (đồng bộ trên nhánh `main` và `test`)
+> **Repository chính:** [`LeVuHao/Warehouse-Management`](https://github.com/LeVuHao/Warehouse-Management) (đồng bộ trên nhánh `test` và `main`)  
+> **Triển khai Online:** Frontend Vercel (`https://quan-ly-kho-hang-vnqv.vercel.app`) · Backend Render (`https://wms-backend-fsyd.onrender.com`) · DB Neon PostgreSQL
 
 Hệ thống **Smart WMS** tập trung chuyên sâu vào **quản lý tồn kho thông minh và khuyến nghị vận hành kho nội bộ** theo mô hình **một vai trò thống nhất (`admin` — Quản lý kiêm Vận hành kho)**. Toàn bộ quy trình vận hành kho (tạo phiếu nhập, xác nhận hàng về, kiểm nhận QC + QR Code, xuất kho FEFO, trả hàng NCC) được hợp nhất cho tài khoản `admin` thực hiện xuyên suốt, giúp giảm thao tác dư thừa khi vận hành/demo và dồn trọng tâm vào các động cơ AI hỗ trợ ra quyết định.
 
-Hệ thống kết hợp **Mô hình toán học kho vận (WMA + Trend + Dynamic ROP)**, **Học tham số thích nghi từ lịch sử kho (`ai_feedback_logs`)**, **Động cơ tự ra quyết định (`AUTO_ORDER` / `HOLD_ORDER` / `SUGGEST_APPROVAL`)** và **Gemini `gemini-2.0-flash` cá nhân hóa ngữ cảnh kho kèm Rule-based Fallback tất định**.
+Hệ thống kết hợp **Mô hình chuỗi thời gian (`WMA + Trend` & `Holt Double Exp`) + `Dynamic ROP`**, **Học tham số thích nghi có điều chuẩn L2 (`Online Pairwise Logistic Regression`)**, **Động cơ tự ra quyết định (`AUTO_ORDER` / `HOLD_ORDER` / `SUGGEST_APPROVAL`)** và **Gemini LLM (`gemini-3-flash-preview` / `gemini-flash-latest`) được dạy chuyên biệt theo miền kho kèm `Rule-based Fallback` tất định**.
 
 ---
 
 ## 0. Mô hình Một Vai trò Thống nhất (`admin` — Quản lý kho)
 
 Để siết chặt phạm vi và tập trung vào bài toán AI kho vận, hệ thống hợp nhất toàn bộ nghiệp vụ về tài khoản duy nhất **`admin`** (`admin` / `admin123`):
-- **Nghiệp vụ vận hành kho:** Khởi tạo phiếu nhập (`IN_TRANSIT`), xác nhận hàng về (`ARRIVED`), kiểm nhận chất lượng QC đạt/loại (`INSPECTING` → `COMPLETED`), gán mã lô & HSD, quét QR Code, chỉnh tay HSD từng lô và `%` giảm giá xả hàng, tạo phiếu xuất kho FEFO (`SELL` / `RETURN`), quản lý danh mục (**22 sản phẩm đóng gói thuộc 3 nhóm hàng có vòng đời tối thiểu 3–4 tháng**, **6 kệ / 3 Zones** trong bảng `locations`) và **9 nhà cung cấp** FMCG.
-- **Nghiệp vụ chiến lược & AI hỗ trợ quyết định:** Theo dõi hồ sơ trọng số đã học (`Learned Warehouse Profile`), xem xếp hạng NCC đa tiêu chí `[0..100]`, kích hoạt AI tự ra quyết định (`AUTO_ORDER`), giám sát lệnh tự hoãn chống đặt trùng (`HOLD_ORDER`), kiểm chứng mô hình (`MAE`, `RMSE`, `MAPE`) và xử lý lô cận hạn FEFO (`DISCOUNT` / `RETURN` / `DISPOSE`).
+- **Nghiệp vụ vận hành kho:** Khởi tạo phiếu nhập (`IN_TRANSIT`), xác nhận hàng về (`ARRIVED`), kiểm nhận chất lượng QC đạt/loại (`INSPECTING` → `COMPLETED`), gán mã lô & HSD, quét QR Code, chỉnh tay HSD từng lô và `%` giảm giá xả hàng, tạo phiếu xuất kho FEFO (`SELL` / `RETURN`), quản lý danh mục (**22 sản phẩm đóng gói FMCG thuộc 3 nhóm hàng có vòng đời từ 4 tháng trở lên**, **6 kệ / 3 Zones** trong bảng `locations`) và **9 nhà cung cấp**.
+- **Nghiệp vụ chiến lược & AI hỗ trợ quyết định:** Theo dõi hồ sơ trọng số học bằng L2 (`Learned Warehouse Profile`), xem xếp hạng NCC đa tiêu chí `[0..100]`, kích hoạt AI tự ra quyết định (`AUTO_ORDER`), giám sát lệnh tự hoãn chống đặt trùng (`HOLD_ORDER`), kiểm chứng mô hình (`MAE`, `RMSE`, `WAPE`) và xử lý lô cận hạn FEFO (`DISCOUNT` / `RETURN` / `DISPOSE`).
 
 ---
 
@@ -24,10 +25,10 @@ Hệ thống kết hợp **Mô hình toán học kho vận (WMA + Trend + Dynami
 [Lịch sử Xuất/Nhập 30 ngày + Tồn Kệ (locations) + Lô Cận Date + Hàng Đang Về (IN_TRANSIT)]
                                   │
                                   ▼
-  1. Learned Warehouse Profile (ai_feedback_logs -> speed_bias + order_qty_bias)
+  1. Learned Warehouse Profile (Online Pairwise Logistic Regression + L2 trên ai_feedback_logs)
                                   │
                                   ▼
-  2. Demand, Dynamic ROP & Capacity (WMA + Trend, ROP_dynamic, shelfFreeCapacity, incomingStock)
+  2. Demand, Dynamic ROP & Benchmarks (WMA+Trend, Holt alpha/beta, ROP_dynamic, ShelfCap, Incoming)
                                   │
                                   ▼
   3. Multi-Criteria Supplier Ranking (4 tiêu chí [0..100]: Price, Effective LT, QC Rate, Distance)
@@ -36,20 +37,26 @@ Hệ thống kết hợp **Mô hình toán học kho vận (WMA + Trend + Dynami
   4. Autonomous Decision Engine (AUTO_ORDER / HOLD_ORDER / SUGGEST_APPROVAL)
                                   │
                                   ▼
-  5. Personalized Gemini 2.0 Flash & Copilot (Giải thích XAI + Rule-based Fallback tất định)
+  5. Domain-Trained Gemini (System Instruction + Dynamic Few-Shot + Guardrails) & Fallback
 ```
 
 ### 1.1. Học hồ sơ ưu tiên kho bằng Online Pairwise Logistic Regression + L2 (`Learned Warehouse Profile`)
 Hàm `computePreferencesFromLogs()` và `learnWarehousePreferences()` phân tích tối đa `100` bản ghi phản hồi gần nhất trong bảng `ai_feedback_logs` (`ACCEPTED`, `MODIFIED`, `REJECTED`, `AUTO_EXECUTED`):
 - **Tối ưu trọng số Giá vs Tốc độ bằng Online Pairwise Logistic Regression + L2 Regularization:**
-  - Chuyển đổi từng thao tác `MODIFIED` (`±1.5`) và `ACCEPTED` (`±0.6`) thành mẫu so sánh cặp `(dxSpeed, dxPrice)` và chạy `12` vòng Gradient Ascent (`learning_rate = 0.08`, hệ số phạt `l2_lambda = 0.05`) để cực đại hóa log-likelihood (đo lường qua `training_loss_bce`), tránh overfit trên tập mẫu nhỏ.
+  - Chuyển đổi từng thao tác `MODIFIED` (`±1.5`) và `ACCEPTED` (`±0.6`) thành mẫu so sánh cặp `(dxSpeed, dxPrice)` và chạy `12` vòng Gradient Ascent (`learning_rate = 0.08`, hệ số phạt `l2_lambda = 0.05`) để cực đại hóa log-likelihood (đo lường qua hàm mất mát `training_loss_bce`), tránh overfit trên tập mẫu nhỏ.
   - Tính độ lệch thuần `speed_bias ∈ [-0.10, +0.12]`, kẹp `speed ∈ [0.15, 0.52]`, `price ∈ [0.15, 0.55]`, giữ `quality = 0.20` và `distance = 0.13` (`normal`) / `0.15` (`urgent`) sao cho tổng 4 trọng số luôn bằng `1.0`.
 - **Học hệ số điều chỉnh số lượng (`order_qty_bias`):** Kẹp từng tỷ lệ `final_value / recommended_value` trong `[0.65, 1.40]` đối với các phản hồi bổ sung hàng (`REPLENISH`), sau đó tính trung bình cộng và giới hạn trong `[0.80, 1.25]` để hiệu chỉnh lượng đặt sát thói quen thực tế của thủ kho.
 
-### 1.2. Nhu cầu WMA + Trend, Điểm đặt hàng lại Động & Ràng buộc Kho
+### 1.2. Dự báo Nhu cầu, Đối chứng Holt (`α, β`), Dynamic ROP & Ràng buộc Kho
 - **Tốc độ tiêu thụ có trọng số (`getProductWeightedVelocityMap`):**
   $$\text{WMA}(30\text{d}) = \left(0.5 \times \overline{D}_{7\text{d}} + 0.3 \times \overline{D}_{8-15\text{d}} + 0.2 \times \overline{D}_{16-30\text{d}}\right) \times \text{TrendFactor}$$
   trong đó $\text{TrendFactor} = \text{clamp}(\overline{D}_{7\text{d}} / \overline{D}_{15\text{d}}, 0.75, 1.35)$ (hoặc `1.15` nếu chưa có xuất trước đó nhưng 7 ngày gần nhất có xuất; fallback `max(0.5, min_stock / 15)` khi chưa có lịch sử xuất). Sau đó nhân với hệ số kịch bản (`NORMAL`, `RAINY_SEASON`, `WEEKEND_PEAK`) theo vai trò bảo quản sản phẩm (`DRY_STOCKPILE`, `HUMIDITY_SENSITIVE`, `STANDARD`) để ra `daily_demand_adj`.
+- **Kiểm chứng Hold-out 23d / 7d & Mô hình `Holt Double Exponential Smoothing` (`holtDoubleExpForecast`):**
+  Hàm `evaluateForecastModel()` đối chứng trực tiếp 4 mô hình trên tập dữ liệu thực (`n = 11` SKU trên Neon PostgreSQL):
+  - `SMA 23 ngày (Baseline)`: `MAE = 1.98`, `RMSE = 2.14`, `WAPE = 70.6%`
+  - `WMA (0.65 / 0.35)`: `MAE = 1.90`, `RMSE = 2.06`, `WAPE = 67.8%` (`MAPE = 66.3%`)
+  - `WMA + TrendFactor`: `MAE = 1.80`, `RMSE = 1.97`, `WAPE = 64.3%`
+  - `Holt Double Exp (Grid alpha, beta)`: `MAE = 0.89`, `RMSE = 1.15`, `WAPE = 31.7%`
 - **Điểm đặt hàng lại động (`Dynamic ROP`):**
   $$\text{SafetyStock}_{\text{dynamic}} = \left\lceil \text{min\_stock} \times 0.4 \times \text{safetyFactor} \right\rceil$$
   $$\text{ROP}_{\text{dynamic}} = \left\lceil \text{daily\_demand\_adj} \times \text{effective\_lead\_time} + \text{SafetyStock}_{\text{dynamic}} \right\rceil$$
@@ -80,13 +87,14 @@ Mỗi SKU đi qua 3 chế độ `decision_mode`:
   $$\text{DaysNeeded} = \frac{\text{available\_lot\_stock}}{\max(D,\ 0.05)}, \quad \text{BaseScore} = \text{clamp}\left(\frac{\text{DaysNeeded}/\text{DaysLeft} - 0.5}{2.5},\ 0,\ 1\right)$$
   Cộng thêm hệ số phạt `+0.15` trong mùa mưa cho nhóm nhạy độ ẩm (`HUMIDITY_SENSITIVE`) để phân loại `CRITICAL / HIGH / MEDIUM / LOW`.
 - Phân tầng chính sách theo tổng vòng đời lô (`total_shelf_life_days = expiry_date - mfg_date`):
-  - **Hàng dài hạn (`>= 300 ngày` / `>= 10 tháng`):** Còn `31–90 ngày` (~3 tháng cuối) tự đề xuất giảm nhẹ **`5%`** (vd thùng sữa 500.000đ giảm 25.000đ); sát hạn hơn nâng dần lên `15%` (`16–30d`), `30%` (`8–15d`), `40%` (`1–7d`).
-  - **Hàng ngắn hạn (`< 300 ngày` / `< 10 tháng`):** Nhóm nhạy cảm (bánh quy, snack 3–6 tháng) áp mã `OWNER_DECIDE` — **để chủ kho chủ động quyết định `%` giảm giá** trực tiếp trên giao diện `/dashboard/alerts`.
+  - **Hàng dài hạn (`>= 300 ngày` / `>= 10 tháng`):** Còn `31–90 ngày` (~3 tháng cuối) tự đề xuất giảm nhẹ **`5%`** (vd thùng sữa UHT 500.000đ giảm 25.000đ); sát hạn hơn nâng dần lên `15%` (`16–30d`), `30%` (`8–15d`), `40%` (`1–7d`).
+  - **Hàng ngắn hạn (`< 300 ngày` / `< 10 tháng`):** Nhóm nhạy cảm (bánh quy 5 tháng, snack 4 tháng) áp mã `OWNER_DECIDE` — **để chủ kho chủ động quyết định `%` giảm giá** trực tiếp trên giao diện `/dashboard/alerts`.
   - **Đã quá hạn (`<= 0 ngày`):** Gắn `DISPOSE`, khóa xuất bán và yêu cầu tiêu hủy.
   - Hỗ trợ **chỉnh tay HSD từng lô (`PATCH /api/inventory/lots/:detailId/expiry`)** và **chỉnh tay `%` giảm giá** trước khi tạo phiếu xuất xả / trả NCC.
 
-### 1.6. Dạy Gemini `gemini-2.0-flash` theo miền kho, Dynamic Few-Shot & Guardrails
-- **System Instruction & Dynamic Few-Shot (`gemini.service.js`, `chatAgent.service.js`):** Tách `WAREHOUSE_SYSTEM_INSTRUCTION` / `FEFO_SYSTEM_INSTRUCTION` chuyên ngành kho FMCG (`temperature = 0.15`, `responseMimeType: 'application/json'`), nạp trực tiếp các tiền lệ `MODIFIED` / `ACCEPTED` từ `ai_feedback_logs` (`buildFewShotExamples`) làm Few-Shot Learning trước khi yêu cầu Gemini tự suy luận 3 bước (`reasoning_steps`) và độ tin cậy (`confidence`).
+### 1.6. Dạy Gemini theo miền kho (`System Instruction` + `Dynamic Few-Shot` + `Guardrails`)
+- **Chuỗi model chủ động (`GEMINI_MODEL_CHAIN`):** Ưu tiên lần lượt `process.env.GEMINI_MODEL` → `gemini-3-flash-preview` → `gemini-flash-latest` → `gemini-flash-lite-latest`, đảm bảo hoạt động ổn định trước thay đổi vòng đời model của Google API.
+- **System Instruction & Dynamic Few-Shot (`gemini.service.js`, `chatAgent.service.js`):** Tách `WAREHOUSE_SYSTEM_INSTRUCTION` / `FEFO_SYSTEM_INSTRUCTION` chuyên ngành kho FMCG (`temperature = 0.15`, `responseMimeType: 'application/json'`), nạp trực tiếp tối đa 4 tiền lệ `MODIFIED` / `ACCEPTED` gần nhất từ `ai_feedback_logs` (`buildFewShotExamples`) làm Few-Shot Learning trước khi yêu cầu Gemini tự suy luận 3 bước (`reasoning_steps`), chọn NCC hợp lệ (`chosen_supplier_name`) và chấm độ tin cậy (`confidence`).
 - **Tầng Guardrail vật lý & chịu lỗi:** Hàm `applyReplenishmentGuardrails()` và `applyExpiryGuardrails()` khóa chặt ràng buộc kho (`HOLD_ORDER = 0`, trần `shelf_free_capacity`, cấm bịa tên NCC ngoài danh sách, khóa `% = 0` cho nhóm `< 10 tháng` và `DISPOSE` cho hàng hết hạn). Khi thiếu/lỗi `GEMINI_API_KEY`, hệ thống tự chuyển về `rule-based-fallback` bảo toàn 100% logic.
 
 ---
@@ -107,49 +115,52 @@ wms-logistics-system/
 │   │   ├── inventoryRoutes.js                 # Định tuyến /api/inventory/*
 │   │   └── chatRoutes.js                      # Định tuyến /api/chat
 │   ├── services/
-│   │   ├── inventoryForecastService.js        # WMA+Trend, Dynamic ROP, Learning, Ranking, Autonomous, FEFO
-│   │   ├── gemini.service.js                  # Gemini 2.0 Flash cá nhân hóa (kèm Rule-based Fallback)
+│   │   ├── inventoryForecastService.js        # L2 Learning, WMA+Trend, Holt, Dynamic ROP, Ranking, Autonomous, FEFO
+│   │   ├── gemini.service.js                  # Gemini System Instruction + Dynamic Few-Shot + Guardrails
 │   │   └── chatAgent.service.js               # AI Warehouse Copilot tra cứu PostgreSQL thời gian thực
 │   ├── prisma/
 │   │   ├── schema.prisma                      # Neon PostgreSQL Schema (role mặc định: admin)
 │   │   ├── seed.js                            # Seed 1 tài khoản admin, 22 SP (3 nhóm), 9 NCC, 6 kệ / 3 Zones
 │   │   └── seed_demo_ai.js                    # Seed lịch sử xuất/nhập, PN_IN_TRANSIT_01 & ai_feedback_logs
-│   └── __tests__/stockValidation.test.js      # Bộ Unit Test Jest (18/18 test cases)
+│   └── __tests__/stockValidation.test.js      # Bộ Unit Test Jest (22/22 test cases)
 └── frontend/
     └── src/
         ├── lib/api.js                         # Axios client (mặc định http://localhost:5001/api) + JWT refresh
-        ├── components/dashboard/DynamicForecastWidget.js  # Widget Tự quyết định AI, Trọng số đã học & Runout
+        ├── components/
+        │   ├── AICopilotWidget.jsx            # Khung AI Copilot kèm Radar Thời tiết & Nút 1-Click
+        │   ├── ContextSimulatorBar.jsx        # Thanh chuyển kịch bản (Ổn định / Mùa mưa / Cuối tuần)
+        │   └── dashboard/DynamicForecastWidget.js  # Widget Tự quyết định AI, L2, Holt Benchmark & Runout
         └── app/dashboard/
             ├── layout.js                      # Sidebar thống nhất cho Admin
             ├── page.js & DashboardClient.js   # Tổng quan kho, Ngữ cảnh mùa vụ, Backtest & XAI Trace
-            ├── replenishments/page.js         # Trung tâm Bổ sung Hàng & Xếp hạng NCC
+            ├── replenishments/page.js         # Trung tâm Bổ sung Hàng, Top-3 NCC & Chain-of-Thought Gemini
             ├── alerts/page.js                 # Giám sát Hạn dùng FEFO, chỉnh tay % giảm & chỉnh tay HSD lô
             ├── imports/ & imports/[id]/       # Luồng Nhập kho: IN_TRANSIT -> ARRIVED -> QC -> COMPLETED
             ├── exports/ & exports/new/        # Tạo phiếu Xuất kho & Trả NCC chuẩn FEFO
-            ├── inventory/, products/, suppliers/, users/, profile/
+            └── inventory/, products/, suppliers/, users/, profile/
 ```
 
 ### Nhóm API AI Trọng tâm
 | Method | Endpoint | Chức năng |
 | :--- | :--- | :--- |
 | `GET` | `/api/inventory/replenishments/suggestions` | Cảnh báo thiếu hàng, `learned_profile`, `incoming_stock`, `shelf_free_capacity`, Top NCC & `decision_mode` |
-| `GET` | `/api/inventory/replenishments/ai-suggest` | Gọi Gemini `gemini-2.0-flash` cá nhân hóa (kèm Fallback) giải thích lý do chọn NCC & lượng đặt |
+| `GET` | `/api/inventory/replenishments/ai-suggest` | Gọi Gemini chuỗi model active (kèm Few-Shot + Guardrails + Fallback) giải thích lý do chọn NCC & lượng đặt |
 | `POST` | `/api/inventory/ai-autonomous/run` | Chạy Engine tự ra quyết định: tự tạo `ImportReceipt` `IN_TRANSIT` cho mặt hàng `AUTO_ORDER` |
 | `GET` | `/api/inventory/ai-autonomous/logs` | Xem nhật ký các quyết định tự động `AUTO_EXECUTED` gần nhất |
-| `GET` | `/api/inventory/alerts/ai-liquidation` | Đề xuất xử lý lô cận date / hết hạn theo FEFO & quy tắc 10 tháng |
+| `GET` | `/api/inventory/alerts/ai-liquidation` | Đề xuất xử lý lô cận date / hết hạn theo FEFO, quy tắc 10 tháng & suy luận Gemini |
 | `GET` | `/api/inventory/forecast/risk-48h` | Danh sách sản phẩm nguy cơ cạn kho trong 48 giờ (`DTS <= 2`) |
 | `GET` | `/api/inventory/forecast/runout` | Dự báo chuỗi thời gian cạn kho 14 ngày & `XAI Trace` |
 | `GET` | `/api/inventory/forecast/backtest` | Đánh giá mô hình dự báo qua `MAE`, `RMSE`, `WAPE`, `MAPE` và đối chứng 4 mô hình (`SMA`, `WMA`, `WMA+Trend`, `Holt`) |
 | `POST` / `GET` | `/api/inventory/ai-feedback` · `/ai-feedback/stats` | Ghi nhận phản hồi quản lý kho và thống kê tỷ lệ chấp nhận / tự động |
 | `PATCH` | `/api/inventory/lots/:detailId/expiry` | Chủ kho chỉnh tay ngày hết hạn (`expiry_date`) của từng lô hàng |
-| `POST` | `/api/chat` | Chatbot AI Warehouse Copilot hỏi đáp vận hành kho nội bộ |
+| `POST` | `/api/chat` | Chatbot AI Warehouse Copilot hỏi đáp vận hành kho nội bộ theo PostgreSQL thật |
 
 ---
 
 ## 3. Hướng dẫn Cài đặt & Kiểm thử Local
 
 ### Backend (`Node.js` + `Express` + `Prisma` + `Neon PostgreSQL`)
-Đảm bảo file `backend/.env` đã có `DATABASE_URL`, `JWT_SECRET`, `PORT=5001` (và tùy chọn `GEMINI_API_KEY`; nếu bỏ trống hệ thống vẫn chạy đầy đủ bằng Rule-based Fallback).
+Đảm bảo file `backend/.env` đã có `DATABASE_URL`, `JWT_SECRET`, `PORT=5001` và `GEMINI_API_KEY` (tùy chọn `GEMINI_MODEL` nếu muốn ghim model cụ thể; nếu bỏ trống key hệ thống vẫn chạy đầy đủ bằng `Rule-based Fallback`).
 ```bash
 cd backend
 npm install
@@ -165,7 +176,7 @@ npm run dev
 ```bash
 cd frontend
 npm install
-npx eslint src/app/dashboard/page.js src/app/dashboard/replenishments/page.js src/app/dashboard/alerts/page.js
+npx eslint src/components/AICopilotWidget.jsx src/components/dashboard/DynamicForecastWidget.js src/app/dashboard/page.js src/app/dashboard/replenishments/page.js src/app/dashboard/alerts/page.js
 npm run build
 npm run dev
 ```
