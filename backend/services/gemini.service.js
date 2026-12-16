@@ -2,6 +2,31 @@ const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { computeExpiryDiscountRule } = require('./inventoryForecastService');
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
+const GEMINI_MODEL_CHAIN = [
+  process.env.GEMINI_MODEL,
+  'gemini-3-flash-preview',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+].filter(Boolean);
+
+async function generateWithGeminiChain({ systemInstruction, generationConfig, prompt }) {
+  let lastErr = null;
+  for (const modelName of GEMINI_MODEL_CHAIN) {
+    try {
+      const model = genAI.getGenerativeModel({
+        model: modelName,
+        systemInstruction,
+        generationConfig,
+      });
+      const result = await model.generateContent(prompt);
+      const text = result.response.text().trim();
+      if (text) return { text, modelName };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Không gọi được model Gemini khả dụng');
+}
 
 const WAREHOUSE_SYSTEM_INSTRUCTION = `Bạn là Chuyên gia AI Điều phối Tồn kho Nội bộ cho hệ thống Smart WMS (22 SKU đóng gói FMCG, 3 Zones kệ, 9 Nhà cung cấp, mô hình Single-Admin).
 NGUYÊN TẮC BẮT BUỘC CỦA KHO:
@@ -267,16 +292,14 @@ Hãy tự suy luận theo tiền lệ chủ kho và nguyên tắc kho (không t�
 ]`;
 
   try {
-    const model = genAI.getGenerativeModel({
-      model: 'gemini-2.0-flash',
+    const { text, modelName } = await generateWithGeminiChain({
       systemInstruction: WAREHOUSE_SYSTEM_INSTRUCTION,
       generationConfig: {
         responseMimeType: 'application/json',
         temperature: 0.15,
       },
+      prompt,
     });
-    const result = await model.generateContent(prompt);
-    const text = result.response.text().trim();
 
     const jsonMatch = text.match(/\[[\s\S]*\]/);
     if (!jsonMatch) throw new Error('Gemini không trả về JSON hợp lệ');
@@ -323,7 +346,7 @@ Hãy tự suy luận theo tiền lệ chủ kho và nguyên tắc kho (không t�
         confidence: guarded.confidence,
         few_shot_count: fewShotCount,
         guardrail_note: guarded.guardrail_note,
-        ai_engine: 'gemini-2.0-flash',
+        ai_engine: modelName,
         reason: aiItem?.reason || p.decision_reason || p.baseline_reason,
       };
     });
@@ -458,16 +481,14 @@ Trả về ĐÚNG JSON array:
 ]`;
 
   try {
-    const model = genAI.getGenerativeModel({
-      model: 'gemini-2.0-flash',
+    const { text, modelName } = await generateWithGeminiChain({
       systemInstruction: FEFO_SYSTEM_INSTRUCTION,
       generationConfig: {
         responseMimeType: 'application/json',
         temperature: 0.15,
       },
+      prompt,
     });
-    const result = await model.generateContent(prompt);
-    const text = result.response.text().trim();
     const jsonMatch = text.match(/\[[\s\S]*\]/);
     if (!jsonMatch) throw new Error('Invalid JSON');
 
@@ -493,7 +514,7 @@ Trả về ĐÚNG JSON array:
         confidence: guarded.confidence,
         few_shot_count: fewShotCount,
         guardrail_note: guarded.guardrail_note,
-        ai_engine: 'gemini-2.0-flash',
+        ai_engine: modelName,
         reason: ai?.reason || `Ưu tiên xử lý lô ${lot.batch_code} còn ${lot.days_until_expiry} ngày.`,
       };
     });

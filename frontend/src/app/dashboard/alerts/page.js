@@ -609,7 +609,9 @@ export default function AlertsPage() {
             {aiEngine && (
               <span className="inline-flex items-center gap-1 rounded-full bg-white dark:bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-700">
                 <Cpu className="h-3 w-3" />
-                {aiEngine === 'gemini-2.0-flash' ? 'Engine: Gemini 2.0 Flash' : 'Engine: Rule-based Fallback'}
+                {String(aiEngine || '').startsWith('gemini')
+                  ? `Engine: ${aiEngine}`
+                  : 'Engine: Rule-based Fallback'}
               </span>
             )}
             <span className="ml-auto text-xs text-violet-500 dark:text-violet-300">{aiAdvice.length} lô được phân tích</span>
@@ -688,6 +690,16 @@ export default function AlertsPage() {
                       <p className="mt-1.5 rounded-lg bg-slate-100/80 dark:bg-slate-800/80 px-2.5 py-1 font-mono text-[11px] text-slate-600 dark:text-slate-300">
                         📐 {item.xai_formula}
                       </p>
+                    )}
+                    {String(aiEngine || '').startsWith('gemini') && Array.isArray(item.reasoning_steps) && item.reasoning_steps.length > 0 && (
+                      <div className="mt-1.5 rounded-lg border border-violet-200/70 bg-violet-50/60 dark:border-violet-800/50 dark:bg-violet-950/30 px-2.5 py-1.5 text-[11px] text-violet-900 dark:text-violet-200 space-y-0.5">
+                        <p className="font-semibold">
+                          🧠 Suy luận Gemini FEFO {item.confidence ? `• Tin cậy ${Math.round(item.confidence * 100)}%` : ''}:
+                        </p>
+                        {item.reasoning_steps.map((rs, rIdx) => (
+                          <p key={rIdx} className="font-mono text-[10.5px]">{rIdx + 1}. {rs}</p>
+                        ))}
+                      </div>
                     )}
                     {liveRecovery > 0 && (
                       <p className="mt-1.5 text-xs text-green-700 dark:text-green-400 font-semibold">

@@ -278,7 +278,9 @@ export default function ReplenishmentPage() {
             {aiSuggestions?.ai_engine && (
               <span className="inline-flex items-center gap-1 rounded-full bg-white dark:bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-700">
                 <Cpu className="h-3 w-3" />
-                {aiSuggestions.ai_engine === 'gemini-2.0-flash' ? 'Engine: Gemini 2.0 Flash' : 'Engine: Rule-based Fallback'}
+                {String(aiSuggestions.ai_engine || '').startsWith('gemini')
+                  ? `Engine: ${aiSuggestions.ai_engine}`
+                  : 'Engine: Rule-based Fallback'}
               </span>
             )}
             <button onClick={() => setShowAiPanel(false)} className="ml-auto text-xs text-purple-500 hover:underline">Ẩn</button>
@@ -460,7 +462,7 @@ export default function ReplenishmentPage() {
                               {s.xai_trace.steps.map((st, stIdx) => (
                                 <div key={stIdx}>• {st}</div>
                               ))}
-                              {s.ai_engine === 'gemini-2.0-flash' && Array.isArray(s.reasoning_steps) && s.reasoning_steps.length > 0 && (
+                              {String(s.ai_engine || '').startsWith('gemini') && Array.isArray(s.reasoning_steps) && s.reasoning_steps.length > 0 && (
                                 <div className="pt-1 border-t border-purple-200/60 dark:border-purple-800/50 text-indigo-700 dark:text-indigo-300">
                                   <strong>🧠 Suy luận Gemini Chain-of-Thought:</strong>
                                   {s.reasoning_steps.map((rs, rIdx) => (

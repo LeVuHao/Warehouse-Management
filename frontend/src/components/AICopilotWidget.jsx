@@ -32,7 +32,7 @@ const buildWelcomeMessage = (cfg) => ({
   suggestions: cfg?.suggestedQuestions || [
     'Báo cáo nhanh tồn kho hôm nay',
     'Lô hàng nào sắp hết hạn trong 30 ngày?',
-    'Tồn kho bia Tiger và thịt CP thế nào?',
+    'Tồn kho bia Tiger và nước mắm Nam Ngư thế nào?',
     'Tư vấn rủi ro chuỗi cung ứng',
   ],
   actions: [],
@@ -239,7 +239,7 @@ export default function AICopilotWidget() {
                   Trợ lý AI Thủ kho (Copilot)
                 </h3>
                 <div className="flex items-center gap-1.5 text-[10px] text-purple-100/90">
-                  <span>Gemini 2.0</span>
+                  <span>Gemini AI</span>
                   <span>•</span>
                   <span className="rounded bg-white/20 px-1.5 py-0.2 font-medium">
                     {config.shortLabel}
@@ -352,7 +352,7 @@ export default function AICopilotWidget() {
                       </span>
                       {m.engine_used && (
                         <span className="rounded bg-purple-100 dark:bg-purple-950/60 px-1.5 py-0.5 text-[9px] font-semibold text-purple-700 dark:text-purple-300">
-                          {m.engine_used === 'gemini-2.0-flash' ? 'Gemini 2.0' : 'Rule Fallback'}
+                          {String(m.engine_used || '').startsWith('gemini') ? m.engine_used : 'Rule Fallback'}
                         </span>
                       )}
                     </div>

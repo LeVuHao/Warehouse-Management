@@ -394,11 +394,12 @@ async function processChatMessage({ message, history = [], user = {}, scenario =
       const copilotSystemInstruction = `Bạn là Trợ lý AI Điều phối Kho hàng (Smart WMS Inventory Copilot) cho mô hình Single-Admin (22 SKU FMCG đóng gói, vòng đời >= 4 tháng, 6 kệ / 3 Zones, 9 NCC).
 PHẠM VI NGHIÊM NGẶT: Chỉ tư vấn nghiệp vụ Quản lý Kho (nhập bổ sung, chọn nhà cung cấp theo trọng số L2, mua nhiều hay ít, hàng đang về, sức chứa kệ, hạn dùng FEFO phân tầng 10 tháng, tự ra quyết định). KHÔNG bịa đặt số liệu ngoài context PostgreSQL cung cấp và KHÔNG tư vấn chiến lược bán hàng lẻ.`;
 
-      const model = genAI.getGenerativeModel({
-        model: 'gemini-2.0-flash',
-        systemInstruction: copilotSystemInstruction,
-        generationConfig: { temperature: 0.2 },
-      });
+      const copilotModels = [
+        process.env.GEMINI_MODEL,
+        'gemini-3-flash-preview',
+        'gemini-flash-latest',
+        'gemini-flash-lite-latest',
+      ].filter(Boolean);
 
       const benchmarkNote = (backtest.benchmark_comparison || [])
         .map((b) => `${b.model}: MAE=${b.mae}, WAPE=${b.wape_pct}%`)
@@ -445,15 +446,34 @@ Yêu cầu trả lời ngắn gọn, súc tích bằng tiếng Việt (Markdown)
       while (sanitizedHistory.length > 0 && sanitizedHistory[0].role !== 'user') {
         sanitizedHistory.shift();
       }
-      const chat = model.startChat({ history: sanitizedHistory });
 
       const fullPrompt = `${systemPrompt}\n\nNgười dùng (${user.full_name || 'Thủ kho'}): ${cleanMsg}`;
-      const result = await chat.sendMessage(fullPrompt);
-      const reply = result.response.text();
+      let reply = '';
+      let engineUsed = 'gemini-3-flash-preview';
+      let lastChatErr = null;
+      for (const mName of copilotModels) {
+        try {
+          const model = genAI.getGenerativeModel({
+            model: mName,
+            systemInstruction: copilotSystemInstruction,
+            generationConfig: { temperature: 0.2 },
+          });
+          const chat = model.startChat({ history: sanitizedHistory });
+          const result = await chat.sendMessage(fullPrompt);
+          reply = result.response.text();
+          if (reply) {
+            engineUsed = mName;
+            break;
+          }
+        } catch (mErr) {
+          lastChatErr = mErr;
+        }
+      }
+      if (!reply) throw lastChatErr || new Error('Gemini Copilot không phản hồi');
 
       return {
         reply,
-        engine_used: 'gemini-2.0-flash',
+        engine_used: engineUsed,
         scenario: externalContext.scenario,
         scenario_title: externalContext.scenario_title,
         weather_briefing: externalContext.weather_briefing,
