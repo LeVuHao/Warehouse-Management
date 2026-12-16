@@ -1,6 +1,6 @@
 # Smart WMS — Hệ thống Quản lý Kho Thông minh & Ra quyết định Bổ sung Hàng hóa Tự động
 
-> **Đề tài môn Học Các Hệ Thống Thông Minh (PTIT TP.HCM)**  
+> **Đề tài môn Phát triển các Hệ thống Thông minh (PTIT TP.HCM)**  
 > **Giảng viên hướng dẫn:** ThS. Nguyễn Ngọc Duy  
 > **Repository chính:** `LeVuHao/Warehouse-Management` (đồng bộ trên nhánh `main` và `test`)
 
@@ -39,11 +39,11 @@ Hệ thống kết hợp **Mô hình toán học kho vận (WMA + Trend + Dynami
   5. Personalized Gemini 2.0 Flash & Copilot (Giải thích XAI + Rule-based Fallback tất định)
 ```
 
-### 1.1. Học hồ sơ ưu tiên kho (`Learned Warehouse Profile`)
+### 1.1. Học hồ sơ ưu tiên kho bằng Online Pairwise Logistic Regression + L2 (`Learned Warehouse Profile`)
 Hàm `computePreferencesFromLogs()` và `learnWarehousePreferences()` phân tích tối đa `100` bản ghi phản hồi gần nhất trong bảng `ai_feedback_logs` (`ACCEPTED`, `MODIFIED`, `REJECTED`, `AUTO_EXECUTED`):
-- **Cập nhật trọng số ưu tiên NCC (Speed vs Price):**
-  - Đếm tín hiệu ưu tiên tốc độ giao nhanh/nội thành (`±1.5` điểm với thao tác `MODIFIED`, `±0.6` điểm với `ACCEPTED`) và tín hiệu ưu tiên giá rẻ.
-  - Tính độ lệch thuần `speed_bias = clamp((speedSignals - priceSignals) × 0.02, -0.10, +0.12)` áp dụng lên bộ trọng số nền `BASE_WEIGHTS` (`normal`: Giá `0.42`, Tốc độ `0.25`, QC `0.20`, Cự ly `0.13`; `urgent`: Giá `0.25`, Tốc độ `0.40`, QC `0.20`, Cự ly `0.15`), kẹp `speed ∈ [0.15, 0.52]`, `price ∈ [0.15, 0.55]` và chuẩn hóa tổng hai trọng số còn lại về `1 - quality - distance` (tổng 4 trọng số = `1.0`).
+- **Tối ưu trọng số Giá vs Tốc độ bằng Online Pairwise Logistic Regression + L2 Regularization:**
+  - Chuyển đổi từng thao tác `MODIFIED` (`±1.5`) và `ACCEPTED` (`±0.6`) thành mẫu so sánh cặp `(dxSpeed, dxPrice)` và chạy `12` vòng Gradient Ascent (`learning_rate = 0.08`, hệ số phạt `l2_lambda = 0.05`) để cực đại hóa log-likelihood (đo lường qua `training_loss_bce`), tránh overfit trên tập mẫu nhỏ.
+  - Tính độ lệch thuần `speed_bias ∈ [-0.10, +0.12]`, kẹp `speed ∈ [0.15, 0.52]`, `price ∈ [0.15, 0.55]`, giữ `quality = 0.20` và `distance = 0.13` (`normal`) / `0.15` (`urgent`) sao cho tổng 4 trọng số luôn bằng `1.0`.
 - **Học hệ số điều chỉnh số lượng (`order_qty_bias`):** Kẹp từng tỷ lệ `final_value / recommended_value` trong `[0.65, 1.40]` đối với các phản hồi bổ sung hàng (`REPLENISH`), sau đó tính trung bình cộng và giới hạn trong `[0.80, 1.25]` để hiệu chỉnh lượng đặt sát thói quen thực tế của thủ kho.
 
 ### 1.2. Nhu cầu WMA + Trend, Điểm đặt hàng lại Động & Ràng buộc Kho
@@ -85,9 +85,9 @@ Mỗi SKU đi qua 3 chế độ `decision_mode`:
   - **Đã quá hạn (`<= 0 ngày`):** Gắn `DISPOSE`, khóa xuất bán và yêu cầu tiêu hủy.
   - Hỗ trợ **chỉnh tay HSD từng lô (`PATCH /api/inventory/lots/:detailId/expiry`)** và **chỉnh tay `%` giảm giá** trước khi tạo phiếu xuất xả / trả NCC.
 
-### 1.6. Cá nhân hóa Gemini `gemini-2.0-flash` & Rule-based Fallback
-- **Dữ liệu đưa vào prompt (`gemini.service.js`, `chatAgent.service.js`):** Truyền `learned_summary`, `order_qty_bias`, bộ trọng số đã học, `incoming_stock`, `shelf_free_capacity`, Top-2 NCC cạnh tranh, `decision_mode` và ngữ cảnh mùa vụ đang chọn vào model `gemini-2.0-flash`. Ở Copilot chat, lịch sử hội thoại được làm sạch để đảm bảo lượt đầu luôn mang role `'user'` trước `startChat()`.
-- **Cơ chế Fallback tất định:** Nếu chưa cấu hình `GEMINI_API_KEY` hoặc API lỗi/hết quota, hệ thống tự động chuyển về `rule-based-fallback` giữ nguyên 100% logic toán học, XAI Trace và khả năng tạo phiếu 1-Click.
+### 1.6. Dạy Gemini `gemini-2.0-flash` theo miền kho, Dynamic Few-Shot & Guardrails
+- **System Instruction & Dynamic Few-Shot (`gemini.service.js`, `chatAgent.service.js`):** Tách `WAREHOUSE_SYSTEM_INSTRUCTION` / `FEFO_SYSTEM_INSTRUCTION` chuyên ngành kho FMCG (`temperature = 0.15`, `responseMimeType: 'application/json'`), nạp trực tiếp các tiền lệ `MODIFIED` / `ACCEPTED` từ `ai_feedback_logs` (`buildFewShotExamples`) làm Few-Shot Learning trước khi yêu cầu Gemini tự suy luận 3 bước (`reasoning_steps`) và độ tin cậy (`confidence`).
+- **Tầng Guardrail vật lý & chịu lỗi:** Hàm `applyReplenishmentGuardrails()` và `applyExpiryGuardrails()` khóa chặt ràng buộc kho (`HOLD_ORDER = 0`, trần `shelf_free_capacity`, cấm bịa tên NCC ngoài danh sách, khóa `% = 0` cho nhóm `< 10 tháng` và `DISPOSE` cho hàng hết hạn). Khi thiếu/lỗi `GEMINI_API_KEY`, hệ thống tự chuyển về `rule-based-fallback` bảo toàn 100% logic.
 
 ---
 
@@ -139,7 +139,7 @@ wms-logistics-system/
 | `GET` | `/api/inventory/alerts/ai-liquidation` | Đề xuất xử lý lô cận date / hết hạn theo FEFO & quy tắc 10 tháng |
 | `GET` | `/api/inventory/forecast/risk-48h` | Danh sách sản phẩm nguy cơ cạn kho trong 48 giờ (`DTS <= 2`) |
 | `GET` | `/api/inventory/forecast/runout` | Dự báo chuỗi thời gian cạn kho 14 ngày & `XAI Trace` |
-| `GET` | `/api/inventory/forecast/backtest` | Đánh giá mô hình dự báo qua `MAE`, `RMSE`, `MAPE` (Train 23d / Test 7d) |
+| `GET` | `/api/inventory/forecast/backtest` | Đánh giá mô hình dự báo qua `MAE`, `RMSE`, `WAPE`, `MAPE` và đối chứng 4 mô hình (`SMA`, `WMA`, `WMA+Trend`, `Holt`) |
 | `POST` / `GET` | `/api/inventory/ai-feedback` · `/ai-feedback/stats` | Ghi nhận phản hồi quản lý kho và thống kê tỷ lệ chấp nhận / tự động |
 | `PATCH` | `/api/inventory/lots/:detailId/expiry` | Chủ kho chỉnh tay ngày hết hạn (`expiry_date`) của từng lô hàng |
 | `POST` | `/api/chat` | Chatbot AI Warehouse Copilot hỏi đáp vận hành kho nội bộ |
@@ -156,7 +156,7 @@ npm install
 npx prisma generate
 npx prisma db seed
 npm run db:seed-demo
-npm test        # Chạy Jest Unit Test (18/18 tests trong __tests__/stockValidation.test.js)
+npm test        # Chạy Jest Unit Test (22/22 tests trong __tests__/stockValidation.test.js)
 npm run dev
 ```
 
