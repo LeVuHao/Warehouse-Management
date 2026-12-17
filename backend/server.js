@@ -7,6 +7,7 @@ const { PrismaClient } = require('@prisma/client');
 const app = express();
 const prisma = new PrismaClient();
 const ensureStockViews = require('./db/ensureStockViews');
+const responseCache = require('./utils/responseCache');
 
 const PORT = process.env.PORT || 5001;
 
@@ -40,6 +41,30 @@ app.use(
   })
 );
 app.use(express.json());
+
+// Auto-invalidate read cache on successful write mutations
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const CACHE_INVALIDATING_PREFIXES = [
+  '/api/imports',
+  '/api/exports',
+  '/api/inventory',
+  '/api/products',
+  '/api/suppliers',
+  '/api/locations',
+];
+app.use((req, res, next) => {
+  if (
+    MUTATING_METHODS.has(req.method) &&
+    CACHE_INVALIDATING_PREFIXES.some((prefix) => req.originalUrl.startsWith(prefix))
+  ) {
+    res.on('finish', () => {
+      if (res.statusCode < 400) {
+        responseCache.clearAll();
+      }
+    });
+  }
+  next();
+});
 
 // Basic health check route
 app.get('/api/health', async (req, res) => {

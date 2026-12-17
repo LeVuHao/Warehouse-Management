@@ -84,10 +84,52 @@ export default function NewImportPage() {
 
         setReceiptCode(codeRes.data?.receipt_code || '');
         const products = Array.isArray(productRes.data) ? productRes.data : productRes.data?.data || [];
+        const loadedSuppliers = Array.isArray(supplierRes.data) ? supplierRes.data : supplierRes.data?.data || [];
         setAllProducts(products);
-        setProductOptions(products);
-        setSuppliers(Array.isArray(supplierRes.data) ? supplierRes.data : supplierRes.data?.data || []);
+        setSuppliers(loadedSuppliers);
         setLocations(Array.isArray(locationRes.data) ? locationRes.data : locationRes.data?.data || []);
+
+        const params = new URLSearchParams(window.location.search);
+        const rawDraft = params.get('draft') === 'replenishment' ? localStorage.getItem('replenishmentDraft') : null;
+        if (rawDraft && products.length > 0) {
+          try {
+            const draft = JSON.parse(rawDraft);
+            const nextSupplierId = String(draft.supplierId || '');
+            setSupplierId(nextSupplierId);
+            setNote(draft.note || '');
+
+            const filtered = nextSupplierId
+              ? products.filter((p) => (p.supplier_ids || []).includes(Number(nextSupplierId)))
+              : products;
+            setProductOptions(filtered.length ? filtered : products);
+
+            const draftItems = (draft.items || []).map((draftItem) => {
+              const product = products.find((p) => String(p.id) === String(draftItem.productId || draftItem.product_id));
+              const supplierPrice = (product?.supplier_prices || []).find((sp) => Number(sp.supplier_id) === Number(nextSupplierId));
+              const quantity = draftItem.quantity ? String(draftItem.quantity) : '';
+              const price = Number(supplierPrice?.contract_price ?? draftItem.price ?? draftItem.unit_price ?? product?.unit_price ?? 0);
+
+              return {
+                _key: Math.random(),
+                productId: product?.id || draftItem.productId || draftItem.product_id || '',
+                productName: product?.name || draftItem.productName || draftItem.product_name || '',
+                quantity,
+                price: price ? String(price) : '',
+                totalAmount: (Number(quantity) || 0) * price,
+                isNewProduct: !product,
+                category: product?.category || draftItem.category || '',
+              };
+            });
+
+            if (draftItems.length) setItems(draftItems);
+            localStorage.removeItem('replenishmentDraft');
+          } catch (draftErr) {
+            console.error('Failed to read replenishment draft:', draftErr);
+            setProductOptions(products);
+          }
+        } else {
+          setProductOptions(products);
+        }
       } catch (err) {
         setError(err.response?.data?.error || err.response?.data?.message || 'Không thể tải dữ liệu tạo phiếu nhập.');
       }
@@ -95,49 +137,6 @@ export default function NewImportPage() {
 
     load();
   }, []);
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('draft') !== 'replenishment' || allProducts.length === 0) return;
-
-    try {
-      const rawDraft = localStorage.getItem('replenishmentDraft');
-      if (!rawDraft) return;
-
-      const draft = JSON.parse(rawDraft);
-      const nextSupplierId = String(draft.supplierId || '');
-      setSupplierId(nextSupplierId);
-      setNote(draft.note || '');
-
-      const filtered = nextSupplierId
-        ? allProducts.filter((p) => (p.supplier_ids || []).includes(Number(nextSupplierId)))
-        : allProducts;
-      setProductOptions(filtered.length ? filtered : allProducts);
-
-      const draftItems = (draft.items || []).map((draftItem) => {
-        const product = allProducts.find((p) => String(p.id) === String(draftItem.productId || draftItem.product_id));
-        const supplierPrice = (product?.supplier_prices || []).find((sp) => Number(sp.supplier_id) === Number(nextSupplierId));
-        const quantity = draftItem.quantity ? String(draftItem.quantity) : '';
-        const price = Number(draftItem.price ?? draftItem.unit_price ?? supplierPrice?.contract_price ?? product?.unit_price ?? 0);
-
-        return {
-          _key: Math.random(),
-          productId: product?.id || draftItem.productId || draftItem.product_id || '',
-          productName: product?.name || draftItem.productName || draftItem.product_name || '',
-          quantity,
-          price: price ? String(price) : '',
-          totalAmount: (Number(quantity) || 0) * price,
-          isNewProduct: !product,
-          category: product?.category || draftItem.category || '',
-        };
-      });
-
-      if (draftItems.length) setItems(draftItems);
-      localStorage.removeItem('replenishmentDraft');
-    } catch (err) {
-      console.error('Failed to read replenishment draft:', err);
-    }
-  }, [allProducts]);
 
   const selectedSupplier = suppliers.find((s) => String(s.id) === String(supplierId));
   const deliveryDays = calculateDeliveryDays(selectedSupplier?.distance_km);
@@ -218,6 +217,22 @@ export default function NewImportPage() {
       ? allProducts.filter((p) => (p.supplier_ids || []).includes(nextSupplierId))
       : allProducts;
     setProductOptions(filtered);
+
+    if (value) {
+      setItems((prev) =>
+        prev.map((row) => {
+          const prod = allProducts.find((p) => String(p.id) === String(row.productId));
+          const sp = (prod?.supplier_prices || []).find((x) => Number(x.supplier_id) === nextSupplierId);
+          if (!sp) return row;
+          const nextPrice = Number(sp.contract_price ?? prod?.unit_price ?? 0);
+          return {
+            ...row,
+            price: nextPrice ? String(nextPrice) : row.price,
+            totalAmount: (parseInt(row.quantity, 10) || 0) * nextPrice,
+          };
+        })
+      );
+    }
   };
 
   const updateItem = (index, field, value) => {
@@ -571,15 +586,43 @@ export default function NewImportPage() {
                         Cảnh báo: Sản phẩm này không tồn tại trong hệ thống.
                       </p>
                     )}
-                    {isInvalidSupplier && !isProductNotFound && (
-                      <p className="text-red-500 font-bold">
-                        Cảnh báo: Sản phẩm này không được cung cấp bởi nhà cung cấp đã chọn.
-                      </p>
-                    )}
+                    {isInvalidSupplier && !isProductNotFound && (() => {
+                      const validSuppliers = (productObj?.supplier_prices || [])
+                        .map((sp) => {
+                          const sup = suppliers.find((s) => Number(s.id) === Number(sp.supplier_id));
+                          return sup ? { ...sup, contract_price: sp.contract_price } : null;
+                        })
+                        .filter(Boolean);
+                      return (
+                        <div className="space-y-1.5">
+                          <p className="text-red-500 font-bold">
+                            Cảnh báo: Sản phẩm này không được cung cấp bởi nhà cung cấp đã chọn.
+                          </p>
+                          {validSuppliers.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              <span className="text-[11px] font-semibold text-red-700 dark:text-red-300">
+                                💡 Đề xuất NCC hợp lệ (bấm để chọn):
+                              </span>
+                              {validSuppliers.map((vs) => (
+                                <button
+                                  key={vs.id}
+                                  type="button"
+                                  onClick={() => handleSupplierChange(String(vs.id))}
+                                  className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-700 shadow-xs transition hover:border-emerald-500 hover:bg-emerald-50 dark:border-emerald-700 dark:bg-slate-900 dark:text-emerald-300 dark:hover:bg-emerald-950/40"
+                                >
+                                  {vs.name}
+                                  {vs.contract_price ? ` (${formatCurrency(vs.contract_price)})` : ''}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                     {isDuplicated && <p className="text-amber-600">Cảnh báo: sản phẩm bị lặp, hệ thống sẽ cộng dồn số lượng khi nhập.</p>}
                     {capacityWarning && (
                       <p className="text-red-500">
-                        Phân khu "{item.category}" không đủ sức chứa trống. Cần {capacityNeeded}, còn trống {capacityFree}.
+                        Phân khu &ldquo;{item.category}&rdquo; không đủ sức chứa trống. Cần {capacityNeeded}, còn trống {capacityFree}.
                       </p>
                     )}
                     {product && (

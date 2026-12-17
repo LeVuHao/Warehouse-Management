@@ -268,3 +268,26 @@ describe('Gemini Domain Training & Physical Guardrails', () => {
     expect(guarded.guardrail_note).toContain('< 10 tháng');
   });
 });
+
+const responseCache = require('../utils/responseCache');
+
+describe('responseCache TTL & invalidation', () => {
+  test('caches values within TTL and clears cleanly on mutation', async () => {
+    responseCache.clearAll();
+    let calls = 0;
+    const loader = async () => {
+      calls += 1;
+      return { ok: calls };
+    };
+    const first = await responseCache.getOrSet('k1', 5000, loader);
+    const second = await responseCache.getOrSet('k1', 5000, loader);
+    expect(first.ok).toBe(1);
+    expect(second.ok).toBe(1);
+    expect(calls).toBe(1);
+
+    responseCache.clearAll();
+    const third = await responseCache.getOrSet('k1', 5000, loader);
+    expect(third.ok).toBe(2);
+    expect(calls).toBe(2);
+  });
+});

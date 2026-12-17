@@ -25,6 +25,7 @@ const {
 } = require('../services/inventoryForecastService');
 
 const prisma = new PrismaClient();
+const responseCache = require('../utils/responseCache');
 
 const toNumber = (value) => (value === null || value === undefined ? value : Number(value));
 const toIsoDate = (value) => {
@@ -90,35 +91,41 @@ exports.getNextExportCode = async (req, res) => {
 exports.getInventory = async (req, res) => {
   try {
     const { category, low_stock_only, scenario } = req.query;
-    const rows = await prisma.$queryRaw`
-      SELECT *
-      FROM "v_stock_balance"
-      WHERE (${category || null}::text IS NULL OR "category" = ${category || null})
-        AND (${low_stock_only === 'true'}::boolean = false OR "current_stock" < "min_stock")
-      ORDER BY "product_code" ASC
-    `;
+    const activeScenario = scenario || req.headers['x-scenario'] || 'NORMAL';
+    const cacheKey = `inv:${category || 'ALL'}:${low_stock_only || 'false'}:${activeScenario}`;
 
-    const riskResult = await calculateDynamicInventoryRisk({
-      scenario: scenario || req.headers['x-scenario'] || 'NORMAL',
-    }).catch(() => null);
+    const payload = await responseCache.getOrSet(cacheKey, 20000, async () => {
+      const [rows, riskResult] = await Promise.all([
+        prisma.$queryRaw`
+          SELECT *
+          FROM "v_stock_balance"
+          WHERE (${category || null}::text IS NULL OR "category" = ${category || null})
+            AND (${low_stock_only === 'true'}::boolean = false OR "current_stock" < "min_stock")
+          ORDER BY "product_code" ASC
+        `,
+        calculateDynamicInventoryRisk({ scenario: activeScenario }).catch(() => null),
+      ]);
 
-    const riskMap = new Map(
-      (riskResult?.all_products || []).map((p) => [p.product_id, p])
-    );
+      const riskMap = new Map(
+        (riskResult?.all_products || []).map((p) => [p.product_id, p])
+      );
 
-    const inventory = rows.map((row) => {
-      const base = serializeRow(row);
-      const ai = riskMap.get(Number(base.product_id));
-      return {
-        ...base,
-        dynamic_rop: ai?.dynamic_rop ?? base.min_stock,
-        days_to_stockout: ai?.days_to_stockout ?? 999,
-        risk_level: ai?.risk_level ?? (base.current_stock < base.min_stock ? 'WARNING' : 'SAFE'),
-        seasonal_badge: ai?.seasonal_badge ?? 'Ổn định',
-        daily_demand_adj: ai?.daily_demand_adj ?? 0,
-      };
+      const inventory = rows.map((row) => {
+        const base = serializeRow(row);
+        const ai = riskMap.get(Number(base.product_id));
+        return {
+          ...base,
+          dynamic_rop: ai?.dynamic_rop ?? base.min_stock,
+          days_to_stockout: ai?.days_to_stockout ?? 999,
+          risk_level: ai?.risk_level ?? (base.current_stock < base.min_stock ? 'WARNING' : 'SAFE'),
+          seasonal_badge: ai?.seasonal_badge ?? 'Ổn định',
+          daily_demand_adj: ai?.daily_demand_adj ?? 0,
+        };
+      });
+      return { total: inventory.length, inventory };
     });
-    return res.json({ total: inventory.length, inventory });
+
+    return res.json(payload);
   } catch (error) {
     console.error('Error fetching inventory:', error);
     return res.status(500).json({ error: 'Lỗi hệ thống khi tải tồn kho hiện tại.' });
@@ -198,63 +205,59 @@ exports.getReturnableProducts = async (req, res) => {
 // GET /api/inventory/dashboard
 exports.getDashboard = async (req, res) => {
   try {
-    // 1. Overview metrics
-    const summary = await prisma.$queryRaw`
-      SELECT
-        COUNT(DISTINCT "product_id")::int          AS "total_product_types",
-        COALESCE(SUM("total_imported"), 0)::int    AS "total_imported_qty",
-        COALESCE(SUM("total_exported"), 0)::int    AS "total_exported_qty",
-        COALESCE(SUM("current_stock"), 0)::int     AS "total_current_stock"
-      FROM "v_stock_balance"
-    `;
+    const payload = await responseCache.getOrSet('dashboard-metrics', 20000, async () => {
+      const now = new Date();
+      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
 
-    const stockValue = await prisma.$queryRaw`
-      SELECT COALESCE(SUM("current_lot_stock" * "unit_price"), 0)::float AS "total_stock_value"
-      FROM "v_lot_stock"
-      WHERE "current_lot_stock" > 0
-    `;
+      const [summary, stockValue, monthlyImports, monthlyExports] = await Promise.all([
+        prisma.$queryRaw`
+          SELECT
+            COUNT(DISTINCT "product_id")::int          AS "total_product_types",
+            COALESCE(SUM("total_imported"), 0)::int    AS "total_imported_qty",
+            COALESCE(SUM("total_exported"), 0)::int    AS "total_exported_qty",
+            COALESCE(SUM("current_stock"), 0)::int     AS "total_current_stock"
+          FROM "v_stock_balance"
+        `,
+        prisma.$queryRaw`
+          SELECT COALESCE(SUM("current_lot_stock" * "unit_price"), 0)::float AS "total_stock_value"
+          FROM "v_lot_stock"
+          WHERE "current_lot_stock" > 0
+        `,
+        prisma.$queryRaw`
+          SELECT COUNT(DISTINCT ir.id)::int AS "count", COALESCE(SUM(id.quantity), 0)::int AS "qty"
+          FROM import_receipts ir
+          JOIN import_details id ON id.receipt_id = ir.id
+          WHERE ir.import_date >= ${monthStart}
+            AND ir.status = 'COMPLETED'
+        `,
+        prisma.$queryRaw`
+          SELECT COUNT(DISTINCT receipt_id)::int AS "count", COALESCE(SUM(quantity), 0)::int AS "qty"
+          FROM export_details ed
+          JOIN export_receipts er ON er.id = ed.receipt_id
+          WHERE er.export_date >= ${monthStart}
+            AND er.status = 'COMPLETED'
+        `,
+      ]);
 
-    const now = new Date();
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-
-    // monthly imports (COMPLETED)
-    const monthlyImports = await prisma.$queryRaw`
-      SELECT COUNT(DISTINCT ir.id)::int AS "count", COALESCE(SUM(id.quantity), 0)::int AS "qty"
-      FROM import_receipts ir
-      JOIN import_details id ON id.receipt_id = ir.id
-      WHERE ir.import_date >= ${monthStart}
-        AND ir.status = 'COMPLETED'
-    `;
-
-    // monthly exports (COMPLETED)
-    const monthlyExports = await prisma.$queryRaw`
-      SELECT COUNT(DISTINCT receipt_id)::int AS "count", COALESCE(SUM(quantity), 0)::int AS "qty"
-      FROM export_details ed
-      JOIN export_receipts er ON er.id = ed.receipt_id
-      WHERE er.export_date >= ${monthStart}
-        AND er.status = 'COMPLETED'
-    `;
-
-    const overview = {
-      total_product_types: summary[0]?.total_product_types || 0,
-      total_imported_qty: summary[0]?.total_imported_qty || 0,
-      total_exported_qty: summary[0]?.total_exported_qty || 0,
-      total_current_stock: summary[0]?.total_current_stock || 0,
-      total_stock_value: stockValue[0]?.total_stock_value || 0,
-    };
-
-    const this_month = {
-      import_receipts_count: monthlyImports[0]?.count || 0,
-      import_qty: monthlyImports[0]?.qty || 0,
-      export_receipts_count: monthlyExports[0]?.count || 0,
-      export_qty: monthlyExports[0]?.qty || 0,
-    };
-
-    return res.json({
-      overview,
-      this_month,
-      generated_at: now.toISOString(),
+      return {
+        overview: {
+          total_product_types: summary[0]?.total_product_types || 0,
+          total_imported_qty: summary[0]?.total_imported_qty || 0,
+          total_exported_qty: summary[0]?.total_exported_qty || 0,
+          total_current_stock: summary[0]?.total_current_stock || 0,
+          total_stock_value: stockValue[0]?.total_stock_value || 0,
+        },
+        this_month: {
+          import_receipts_count: monthlyImports[0]?.count || 0,
+          import_qty: monthlyImports[0]?.qty || 0,
+          export_receipts_count: monthlyExports[0]?.count || 0,
+          export_qty: monthlyExports[0]?.qty || 0,
+        },
+        generated_at: now.toISOString(),
+      };
     });
+
+    return res.json(payload);
   } catch (error) {
     console.error('Error fetching inventory dashboard metrics:', error);
     return res.status(500).json({ error: 'Lỗi hệ thống khi tải số liệu tổng quan.' });
@@ -561,63 +564,67 @@ exports.disposeLot = async (req, res) => {
 // GET /api/inventory/stats
 exports.getStats = async (req, res) => {
   try {
-    // 1. Get import/export statistics for the last 7 days
-    const stats_7days = [];
-    const today = new Date();
-    
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date();
-      d.setDate(today.getDate() - i);
-      d.setHours(0, 0, 0, 0);
-      
-      const nextDay = new Date(d);
-      nextDay.setDate(d.getDate() + 1);
+    const payload = await responseCache.getOrSet('stats-7days', 20000, async () => {
+      const today = new Date();
+      const startDate = new Date(today);
+      startDate.setDate(today.getDate() - 6);
+      const startDateStr = [
+        startDate.getFullYear(),
+        String(startDate.getMonth() + 1).padStart(2, '0'),
+        String(startDate.getDate()).padStart(2, '0'),
+      ].join('-');
 
-      const year = d.getFullYear();
-      const month = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      const dateStr = `${year}-${month}-${day}`;
+      const [impRows, expRows, categoryStock] = await Promise.all([
+        prisma.$queryRaw`
+          SELECT TO_CHAR(ir.import_date, 'YYYY-MM-DD') AS day_key, COALESCE(SUM(id.quantity), 0)::int AS qty
+          FROM import_details id
+          JOIN import_receipts ir ON ir.id = id.receipt_id
+          WHERE ir.import_date >= ${startDateStr}::DATE
+            AND ir.status = 'COMPLETED'
+          GROUP BY TO_CHAR(ir.import_date, 'YYYY-MM-DD')
+        `,
+        prisma.$queryRaw`
+          SELECT TO_CHAR(er.export_date, 'YYYY-MM-DD') AS day_key, COALESCE(SUM(ed.quantity), 0)::int AS qty
+          FROM export_details ed
+          JOIN export_receipts er ON er.id = ed.receipt_id
+          WHERE er.export_date >= ${startDateStr}::DATE
+            AND er.status = 'COMPLETED'
+          GROUP BY TO_CHAR(er.export_date, 'YYYY-MM-DD')
+        `,
+        prisma.$queryRaw`
+          SELECT
+              COALESCE(category, 'Chưa phân loại') as name,
+              COALESCE(SUM(current_stock), 0)::float as value
+          FROM v_stock_balance
+          GROUP BY category
+          ORDER BY value DESC
+        `,
+      ]);
 
-      const impRes = await prisma.$queryRaw`
-        SELECT COALESCE(SUM(id.quantity), 0)::int as qty
-        FROM import_details id
-        JOIN import_receipts ir ON ir.id = id.receipt_id
-        WHERE ir.import_date = ${dateStr}::DATE
-          AND ir.status = 'COMPLETED'
-      `;
+      const impMap = new Map(impRows.map((r) => [r.day_key, Number(r.qty || 0)]));
+      const expMap = new Map(expRows.map((r) => [r.day_key, Number(r.qty || 0)]));
+      const stats_7days = [];
 
-      const expRes = await prisma.$queryRaw`
-        SELECT COALESCE(SUM(ed.quantity), 0)::int as qty
-        FROM export_details ed
-        JOIN export_receipts er ON er.id = ed.receipt_id
-        WHERE er.export_date = ${dateStr}::DATE
-          AND er.status = 'COMPLETED'
-      `;
+      for (let i = 6; i >= 0; i--) {
+        const d = new Date(today);
+        d.setDate(today.getDate() - i);
+        const dayKey = [
+          d.getFullYear(),
+          String(d.getMonth() + 1).padStart(2, '0'),
+          String(d.getDate()).padStart(2, '0'),
+        ].join('-');
+        const dateLabel = `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+        stats_7days.push({
+          date: dateLabel,
+          import: impMap.get(dayKey) || 0,
+          export: expMap.get(dayKey) || 0,
+        });
+      }
 
-      // Date format like "DD/MM"
-      const dateLabel = `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
-      
-      stats_7days.push({
-        date: dateLabel,
-        import: impRes[0]?.qty || 0,
-        export: expRes[0]?.qty || 0
-      });
-    }
-
-    // 2. Get stock by category
-    const categoryStock = await prisma.$queryRaw`
-      SELECT 
-          COALESCE(category, 'Chưa phân loại') as name,
-          COALESCE(SUM(current_stock), 0)::float as value
-      FROM v_stock_balance
-      GROUP BY category
-      ORDER BY value DESC
-    `;
-
-    return res.json({
-      stats_7days,
-      category_stock: categoryStock
+      return { stats_7days, category_stock: categoryStock };
     });
+
+    return res.json(payload);
   } catch (error) {
     console.error('Error fetching inventory stats:', error);
     return res.status(500).json({ error: 'Lỗi hệ thống khi tải thống kê biểu đồ.' });
@@ -627,6 +634,7 @@ exports.getStats = async (req, res) => {
 // GET /api/inventory/bell-notifications
 exports.getBellNotifications = async (req, res) => {
   try {
+    const payload = await responseCache.getOrSet('bell-notifications', 15000, async () => {
     const [lowStock, expiringSoon, expired, pendingImports, pendingReturns, recentImports, recentExports] = await Promise.all([
       prisma.$queryRaw`SELECT COUNT(*)::int AS c FROM "v_stock_balance" WHERE "current_stock" < "min_stock"`,
       prisma.$queryRaw`
@@ -682,11 +690,14 @@ exports.getBellNotifications = async (req, res) => {
       + Number(pendingImports || 0)
       + Number(pendingReturns || 0);
 
-    return res.json({
-      alerts_count: alertsCount,
-      alerts,
-      activities,
+      return {
+        alerts_count: alertsCount,
+        alerts,
+        activities,
+      };
     });
+
+    return res.json(payload);
   } catch (error) {
     console.error('Error fetching bell notifications:', error);
     return res.status(500).json({ error: 'Lỗi hệ thống khi tải thông báo.' });
@@ -700,88 +711,101 @@ exports.getReplenishmentSuggestions = async (req, res) => {
     const scenarioCfg = resolveScenarioConfig(rawScenario);
     const isRainySeason = scenarioCfg.key === 'RAINY_SEASON';
 
-    const lowStockProducts = await prisma.$queryRaw`
-      SELECT "product_id"::int, "product_code", "product_name", "unit", "category",
-             "current_stock"::int, "min_stock"::int
-      FROM "v_stock_balance"
-      WHERE "current_stock" < "min_stock"
-      ORDER BY "product_code" ASC
-    `;
+    const payload = await responseCache.getOrSet(`rep-suggestions:${scenarioCfg.key}`, 20000, async () => {
+      const lowStockProducts = await prisma.$queryRaw`
+        SELECT "product_id"::int, "product_code", "product_name", "unit", "category",
+               "current_stock"::int, "min_stock"::int
+        FROM "v_stock_balance"
+        WHERE "current_stock" < "min_stock"
+        ORDER BY "product_code" ASC
+      `;
 
-    if (lowStockProducts.length === 0) {
-      return res.json({ suggestions: [], total_suppliers: 0, total_items: 0, scenario: scenarioCfg.key });
-    }
-
-    const [fallbackSupplier, qualityMap, learnedPrefs] = await Promise.all([
-      prisma.supplier.findFirst({ where: { is_active: true }, orderBy: { name: 'asc' } }),
-      getSupplierQualityMap(prisma),
-      learnWarehousePreferences(prisma),
-    ]);
-    const suggestionsBySupplier = new Map();
-
-    for (const product of lowStockProducts) {
-      const links = await prisma.supplierProductPrice.findMany({
-        where: { product_id: product.product_id, supplier: { is_active: true } },
-        include: { supplier: true },
-        orderBy: { contract_price: 'asc' },
-      });
-
-      const ranked = rankSuppliersForProduct(links, qualityMap, scenarioCfg, Number(product.current_stock) === 0, learnedPrefs);
-      const topSup = ranked[0];
-      const supplier = topSup
-        ? { id: topSup.supplier_id, name: topSup.supplier_name, phone: topSup.supplier_phone }
-        : fallbackSupplier;
-      if (!supplier) continue;
-
-      const seasonal = getSeasonalProductRole(product);
-      const safetyMultiplier = isRainySeason ? seasonal.rainySafetyFactor : scenarioCfg.safetyMultiplier;
-      const shortage = Math.max(0, Number(product.min_stock) - Number(product.current_stock));
-      const safetyBuffer = Math.ceil(Number(product.min_stock) * (safetyMultiplier - 1));
-      const targetMult = isRainySeason && seasonal.role === 'HUMIDITY_SENSITIVE' ? 1.3 : 2 * safetyMultiplier;
-      const suggestedQty = Math.max(
-        shortage + safetyBuffer,
-        Math.ceil(Number(product.min_stock) * targetMult) - Number(product.current_stock)
-      );
-      const unitPrice = topSup ? Number(topSup.contract_price) : 0;
-      const leadTimeDays = topSup ? Number(topSup.effective_lead_time) : 2;
-      const estimatedAmount = suggestedQty * unitPrice;
-
-      if (!suggestionsBySupplier.has(supplier.id)) {
-        suggestionsBySupplier.set(supplier.id, {
-          supplier_id: supplier.id,
-          supplier_name: supplier.name,
-          supplier_phone: supplier.phone,
-          items: [],
-          total_estimated_amount: 0,
-          max_lead_time_days: 0,
-        });
+      if (lowStockProducts.length === 0) {
+        return { suggestions: [], total_suppliers: 0, total_items: 0, scenario: scenarioCfg.key };
       }
 
-      const group = suggestionsBySupplier.get(supplier.id);
-      group.items.push({
-        product_id: product.product_id,
-        product_code: product.product_code,
-        product_name: product.product_name,
-        unit: product.unit,
-        category: product.category,
-        current_stock: Number(product.current_stock),
-        min_stock: Number(product.min_stock),
-        shortage,
-        suggested_qty: suggestedQty,
-        unit_price: unitPrice,
-        estimated_amount: estimatedAmount,
-        lead_time_days: leadTimeDays,
-      });
-      group.total_estimated_amount += estimatedAmount;
-      group.max_lead_time_days = Math.max(group.max_lead_time_days, leadTimeDays);
-    }
+      const lowStockIds = lowStockProducts.map((p) => Number(p.product_id));
+      const [fallbackSupplier, qualityMap, learnedPrefs, allLinks] = await Promise.all([
+        prisma.supplier.findFirst({ where: { is_active: true }, orderBy: { name: 'asc' } }),
+        getSupplierQualityMap(prisma),
+        learnWarehousePreferences(prisma),
+        prisma.supplierProductPrice.findMany({
+          where: { product_id: { in: lowStockIds }, supplier: { is_active: true } },
+          include: { supplier: true },
+          orderBy: { contract_price: 'asc' },
+        }),
+      ]);
 
-    const suggestions = Array.from(suggestionsBySupplier.values());
-    return res.json({
-      suggestions,
-      total_suppliers: suggestions.length,
-      total_items: suggestions.reduce((sum, supplier) => sum + supplier.items.length, 0),
+      const linksByProduct = new Map();
+      for (const lnk of allLinks) {
+        if (!linksByProduct.has(lnk.product_id)) linksByProduct.set(lnk.product_id, []);
+        linksByProduct.get(lnk.product_id).push(lnk);
+      }
+
+      const suggestionsBySupplier = new Map();
+
+      for (const product of lowStockProducts) {
+        const links = linksByProduct.get(product.product_id) || [];
+
+        const ranked = rankSuppliersForProduct(links, qualityMap, scenarioCfg, Number(product.current_stock) === 0, learnedPrefs);
+        const topSup = ranked[0];
+        const supplier = topSup
+          ? { id: topSup.supplier_id, name: topSup.supplier_name, phone: topSup.supplier_phone }
+          : fallbackSupplier;
+        if (!supplier) continue;
+
+        const seasonal = getSeasonalProductRole(product);
+        const safetyMultiplier = isRainySeason ? seasonal.rainySafetyFactor : scenarioCfg.safetyMultiplier;
+        const shortage = Math.max(0, Number(product.min_stock) - Number(product.current_stock));
+        const safetyBuffer = Math.ceil(Number(product.min_stock) * (safetyMultiplier - 1));
+        const targetMult = isRainySeason && seasonal.role === 'HUMIDITY_SENSITIVE' ? 1.3 : 2 * safetyMultiplier;
+        const suggestedQty = Math.max(
+          shortage + safetyBuffer,
+          Math.ceil(Number(product.min_stock) * targetMult) - Number(product.current_stock)
+        );
+        const unitPrice = topSup ? Number(topSup.contract_price) : 0;
+        const leadTimeDays = topSup ? Number(topSup.effective_lead_time) : 2;
+        const estimatedAmount = suggestedQty * unitPrice;
+
+        if (!suggestionsBySupplier.has(supplier.id)) {
+          suggestionsBySupplier.set(supplier.id, {
+            supplier_id: supplier.id,
+            supplier_name: supplier.name,
+            supplier_phone: supplier.phone,
+            items: [],
+            total_estimated_amount: 0,
+            max_lead_time_days: 0,
+          });
+        }
+
+        const group = suggestionsBySupplier.get(supplier.id);
+        group.items.push({
+          product_id: product.product_id,
+          product_code: product.product_code,
+          product_name: product.product_name,
+          unit: product.unit,
+          category: product.category,
+          current_stock: Number(product.current_stock),
+          min_stock: Number(product.min_stock),
+          shortage,
+          suggested_qty: suggestedQty,
+          unit_price: unitPrice,
+          estimated_amount: estimatedAmount,
+          lead_time_days: leadTimeDays,
+        });
+        group.total_estimated_amount += estimatedAmount;
+        group.max_lead_time_days = Math.max(group.max_lead_time_days, leadTimeDays);
+      }
+
+      const suggestions = Array.from(suggestionsBySupplier.values());
+      return {
+        suggestions,
+        total_suppliers: suggestions.length,
+        total_items: suggestions.reduce((sum, supplier) => sum + supplier.items.length, 0),
+      };
     });
+
+    return res.json(payload);
   } catch (error) {
     console.error('Error fetching replenishment suggestions:', error);
     return res.status(500).json({ error: 'Lỗi hệ thống khi lập đề xuất bổ sung hàng.' });
@@ -1174,26 +1198,32 @@ exports.get48hRiskProducts = async (req, res) => {
   try {
     const { scenario, weather = 'NORMAL', weekend_factor } = req.query;
     const activeScenario = scenario || weather || 'NORMAL';
-    const result = await calculateDynamicInventoryRisk({
-      scenario: activeScenario,
-      weather,
-      customWeekendFactor: weekend_factor ? Number(weekend_factor) : null,
+    const cacheKey = `risk48h:${activeScenario}:${weekend_factor || 'auto'}`;
+
+    const payload = await responseCache.getOrSet(cacheKey, 20000, async () => {
+      const result = await calculateDynamicInventoryRisk({
+        scenario: activeScenario,
+        weather,
+        customWeekendFactor: weekend_factor ? Number(weekend_factor) : null,
+      });
+
+      return {
+        success: true,
+        scenario_factors: SCENARIO_FACTORS,
+        weather_factors: WEATHER_FACTORS,
+        context: result.context,
+        total_critical: result.top_48h_risk.length,
+        top_48h_risk: result.top_48h_risk,
+        summary: {
+          out_of_stock: result.all_products.filter((p) => p.risk_level === 'OUT_OF_STOCK').length,
+          critical_48h: result.top_48h_risk.length,
+          warning_rop: result.all_products.filter((p) => p.risk_level === 'WARNING').length,
+          safe: result.all_products.filter((p) => p.risk_level === 'SAFE').length,
+        },
+      };
     });
 
-    return res.json({
-      success: true,
-      scenario_factors: SCENARIO_FACTORS,
-      weather_factors: WEATHER_FACTORS,
-      context: result.context,
-      total_critical: result.top_48h_risk.length,
-      top_48h_risk: result.top_48h_risk,
-      summary: {
-        out_of_stock: result.all_products.filter((p) => p.risk_level === 'OUT_OF_STOCK').length,
-        critical_48h: result.top_48h_risk.length,
-        warning_rop: result.all_products.filter((p) => p.risk_level === 'WARNING').length,
-        safe: result.all_products.filter((p) => p.risk_level === 'SAFE').length,
-      },
-    });
+    return res.json(payload);
   } catch (error) {
     console.error('Error calculating 48h risk:', error);
     return res.status(500).json({ success: false, error: 'Không thể tính toán rủi ro đứt gãy 48h.' });
@@ -1204,18 +1234,21 @@ exports.get48hRiskProducts = async (req, res) => {
 exports.getRunoutForecast = async (req, res) => {
   try {
     const { productId, days = 14, scenario, weather = 'NORMAL', weekend_factor } = req.query;
-    const forecast = await generateRunoutForecast({
-      productId: productId ? Number(productId) : null,
-      days: Number(days),
-      scenario: scenario || weather || 'NORMAL',
-      weather,
-      customWeekendFactor: weekend_factor ? Number(weekend_factor) : null,
+    const activeScenario = scenario || weather || 'NORMAL';
+    const cacheKey = `runout:${productId || 'auto'}:${days}:${activeScenario}:${weekend_factor || 'auto'}`;
+
+    const payload = await responseCache.getOrSet(cacheKey, 20000, async () => {
+      const forecast = await generateRunoutForecast({
+        productId: productId ? Number(productId) : null,
+        days: Number(days),
+        scenario: activeScenario,
+        weather,
+        customWeekendFactor: weekend_factor ? Number(weekend_factor) : null,
+      });
+      return { success: true, forecast };
     });
 
-    return res.json({
-      success: true,
-      forecast,
-    });
+    return res.json(payload);
   } catch (error) {
     console.error('Error generating runout forecast:', error);
     return res.status(500).json({ success: false, error: 'Không thể tạo biểu đồ dự báo cạn kho.' });
@@ -1225,17 +1258,20 @@ exports.getRunoutForecast = async (req, res) => {
 // GET /api/inventory/forecast/backtest
 exports.getForecastBacktest = async (req, res) => {
   try {
-    const [evaluation, feedbackStats, learnedProfile] = await Promise.all([
-      evaluateForecastModel(prisma),
-      getAiFeedbackStats(prisma),
-      learnWarehousePreferences(prisma),
-    ]);
-    return res.json({
-      success: true,
-      evaluation,
-      feedback_stats: feedbackStats,
-      learned_profile: learnedProfile,
+    const payload = await responseCache.getOrSet('forecast-backtest', 20000, async () => {
+      const [evaluation, feedbackStats, learnedProfile] = await Promise.all([
+        evaluateForecastModel(prisma),
+        getAiFeedbackStats(prisma),
+        learnWarehousePreferences(prisma),
+      ]);
+      return {
+        success: true,
+        evaluation,
+        feedback_stats: feedbackStats,
+        learned_profile: learnedProfile,
+      };
     });
+    return res.json(payload);
   } catch (error) {
     console.error('Error evaluating forecast model:', error);
     return res.status(500).json({ success: false, error: 'Không thể đánh giá sai số mô hình dự báo.' });
